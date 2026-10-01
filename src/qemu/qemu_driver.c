@@ -3532,6 +3532,162 @@ getAutoDumpPath(virQEMUDriver *driver,
     return g_strdup_printf("%s/%s-%s", cfg->autoDumpPath, domname, nowstr);
 }
 
+/* Older QEMU offers win-dmp on any x86 machine, so trust the capability
+ * query only where QEMU says the answer depends on the guest. */
+static unsigned int
+qemuDomainGetAutoDumpFormat(virDomainObj *vm)
+{
+    qemuDomainObjPrivate *priv = vm->privateData;
+    unsigned int dumpformat = VIR_DOMAIN_CORE_DUMP_FORMAT_RAW;
+    int rc;
+
+    if (!virQEMUCapsGet(priv->qemuCaps, QEMU_CAPS_WIN_DMP_GUEST_AWARE))
+        return dumpformat;
+
+    if (qemuDomainObjEnterMonitorAsync(vm, VIR_ASYNC_JOB_DUMP) < 0) {
+        virResetLastError();
+        return dumpformat;
+    }
+
+    rc = qemuMonitorGetDumpGuestMemoryCapability(priv->mon, "win-dmp");
+    if (rc < 0)
+        virResetLastError();
+    else if (rc > 0)
+        dumpformat = VIR_DOMAIN_CORE_DUMP_FORMAT_WIN_DMP;
+
+    qemuDomainObjExitMonitor(vm);
+    return dumpformat;
+}
+
+
+typedef struct _qemuAutoDumpFile qemuAutoDumpFile;
+struct _qemuAutoDumpFile {
+    char *path;
+    unsigned long long size;
+    long long mtime;
+};
+
+static void
+qemuAutoDumpFileFree(void *opaque)
+{
+    qemuAutoDumpFile *file = opaque;
+
+    g_free(file->path);
+    g_free(file);
+}
+
+
+static gint
+qemuAutoDumpFileCompare(gconstpointer a,
+                        gconstpointer b)
+{
+    qemuAutoDumpFile *fa = *(qemuAutoDumpFile **) a;
+    qemuAutoDumpFile *fb = *(qemuAutoDumpFile **) b;
+
+    return fa->mtime < fb->mtime ? -1 : fa->mtime > fb->mtime;
+}
+
+
+static bool
+qemuIsAutoDumpFileName(const char *name)
+{
+    /* "-YYYY-MM-DD-HH:MM:SS" as built by getAutoDumpPath(), 'd' any digit */
+    static const char shape[] = "-dddd-dd-dd-dd:dd:dd";
+    size_t shapelen = sizeof(shape) - 1;
+    size_t len = strlen(name);
+    const char *stamp;
+    size_t i;
+
+    if (len <= shapelen)
+        return false;
+
+    stamp = name + len - shapelen;
+
+    for (i = 0; i < shapelen; i++) {
+        if (shape[i] == 'd') {
+            if (!g_ascii_isdigit(stamp[i]))
+                return false;
+        } else if (stamp[i] != shape[i]) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+
+/* Removes the oldest dumps under autoDumpPath until the total size fits
+ * autoDumpMaxSize. KEEP (the dump just written) is never removed, even
+ * alone over quota: mtime alone can't protect it, since it is only
+ * second-granularity and ties with another dump written the same
+ * second would make the eviction order among them arbitrary. */
+static void
+qemuPruneAutoDumpPath(virQEMUDriverConfig *cfg,
+                      const char *keep)
+{
+    g_autoptr(DIR) dir = NULL;
+    struct dirent *entry;
+    g_autoptr(GPtrArray) files = NULL;
+    unsigned long long total = 0;
+    size_t i;
+    int rc;
+
+    if (cfg->autoDumpMaxSize == 0)
+        return;
+
+    if (virDirOpenQuiet(&dir, cfg->autoDumpPath) < 0)
+        return;
+
+    files = g_ptr_array_new_with_free_func(qemuAutoDumpFileFree);
+
+    while ((rc = virDirRead(dir, &entry, NULL)) > 0) {
+        g_autofree char *path = g_strdup_printf("%s/%s", cfg->autoDumpPath,
+                                                entry->d_name);
+        GStatBuf sb;
+        qemuAutoDumpFile *file;
+        unsigned long long alloc;
+
+        if (!qemuIsAutoDumpFileName(entry->d_name))
+            continue;
+
+        if (g_stat(path, &sb) < 0 || !S_ISREG(sb.st_mode))
+            continue;
+
+        alloc = (unsigned long long)sb.st_blocks * DEV_BSIZE;
+        total += alloc;
+
+        if (STREQ(path, keep))
+            continue;
+
+        file = g_new0(qemuAutoDumpFile, 1);
+        file->path = g_steal_pointer(&path);
+        file->size = alloc;
+        file->mtime = sb.st_mtime;
+
+        g_ptr_array_add(files, file);
+    }
+
+    if (rc < 0)
+        return;
+
+    g_ptr_array_sort(files, qemuAutoDumpFileCompare);
+
+    for (i = 0; i < files->len && total > cfg->autoDumpMaxSize; i++) {
+        qemuAutoDumpFile *file = g_ptr_array_index(files, i);
+
+        if (unlink(file->path) < 0 && errno != ENOENT) {
+            VIR_WARN("Failed to prune old dump %s: %s",
+                     file->path, g_strerror(errno));
+            continue;
+        }
+
+        VIR_DEBUG("Pruned old dump %s to satisfy auto_dump_max_size quota",
+                  file->path);
+        total -= file->size;
+    }
+}
+
+
 static void
 processWatchdogEvent(virQEMUDriver *driver,
                      virDomainObj *vm,
@@ -3558,9 +3714,11 @@ processWatchdogEvent(virQEMUDriver *driver,
 
         flags |= cfg->autoDumpBypassCache ? VIR_DUMP_BYPASS_CACHE: 0;
         if ((ret = doCoreDump(driver, vm, dumpfile, flags,
-                              VIR_DOMAIN_CORE_DUMP_FORMAT_RAW)) < 0)
+                              qemuDomainGetAutoDumpFormat(vm))) < 0)
             virReportError(VIR_ERR_OPERATION_FAILED,
                            "%s", _("Dump failed"));
+        else
+            qemuPruneAutoDumpPath(cfg, dumpfile);
 
         ret = qemuProcessStartCPUs(driver, vm,
                                    VIR_DOMAIN_RUNNING_UNPAUSED,
@@ -3578,6 +3736,7 @@ processWatchdogEvent(virQEMUDriver *driver,
     virDomainObjEndAsyncJob(vm);
 }
 
+
 static int
 doCoreDumpToAutoDumpPath(virQEMUDriver *driver,
                          virDomainObj *vm,
@@ -3592,9 +3751,11 @@ doCoreDumpToAutoDumpPath(virQEMUDriver *driver,
 
     flags |= cfg->autoDumpBypassCache ? VIR_DUMP_BYPASS_CACHE: 0;
     if ((ret = doCoreDump(driver, vm, dumpfile, flags,
-                          VIR_DOMAIN_CORE_DUMP_FORMAT_RAW)) < 0)
+                          qemuDomainGetAutoDumpFormat(vm))) < 0)
         virReportError(VIR_ERR_OPERATION_FAILED,
                        "%s", _("Dump failed"));
+    else
+        qemuPruneAutoDumpPath(cfg, dumpfile);
     return ret;
 }
 
@@ -4005,9 +4166,9 @@ processJobStatusChangeEvent(virDomainObj *vm,
 
 
 static void
-processMonitorEOFEvent(virQEMUDriver *driver,
-                       virDomainObj *vm,
-                       int domid)
+qemuProcessFinishStop(virQEMUDriver *driver,
+                      virDomainObj *vm,
+                      bool migration)
 {
     qemuDomainObjPrivate *priv = vm->privateData;
     int eventReason = VIR_DOMAIN_EVENT_STOPPED_SHUTDOWN;
@@ -4015,6 +4176,34 @@ processMonitorEOFEvent(virQEMUDriver *driver,
     const char *auditReason = "shutdown";
     unsigned int stopFlags = 0;
     virObjectEvent *event = NULL;
+
+    if (virDomainObjGetState(vm, NULL) != VIR_DOMAIN_SHUTDOWN) {
+        VIR_DEBUG("qemu process for '%s' disappeared without SHUTDOWN event; "
+                  "assuming the domain crashed", vm->def->name);
+        eventReason = VIR_DOMAIN_EVENT_STOPPED_FAILED;
+        stopReason = VIR_DOMAIN_SHUTOFF_CRASHED;
+        auditReason = "failed";
+    }
+
+    if (migration) {
+        stopFlags |= VIR_QEMU_PROCESS_STOP_MIGRATED;
+        qemuMigrationDstErrorSave(driver, vm->def->name,
+                                  qemuMonitorLastError(priv->mon));
+    }
+
+    event = virDomainEventLifecycleNewFromObj(vm, VIR_DOMAIN_EVENT_STOPPED,
+                                              eventReason);
+    qemuProcessStop(vm, stopReason, VIR_ASYNC_JOB_NONE, stopFlags);
+    virDomainAuditStop(vm, auditReason);
+    virObjectEventStateQueue(driver->domainEventState, event);
+}
+
+
+static void
+processMonitorEOFEvent(virQEMUDriver *driver,
+                       virDomainObj *vm,
+                       int domid)
+{
     bool migration;
 
     if (vm->def->id != domid) {
@@ -4034,25 +4223,7 @@ processMonitorEOFEvent(virQEMUDriver *driver,
         goto endjob;
     }
 
-    if (virDomainObjGetState(vm, NULL) != VIR_DOMAIN_SHUTDOWN) {
-        VIR_DEBUG("Monitor connection to '%s' closed without SHUTDOWN event; "
-                  "assuming the domain crashed", vm->def->name);
-        eventReason = VIR_DOMAIN_EVENT_STOPPED_FAILED;
-        stopReason = VIR_DOMAIN_SHUTOFF_CRASHED;
-        auditReason = "failed";
-    }
-
-    if (migration) {
-        stopFlags |= VIR_QEMU_PROCESS_STOP_MIGRATED;
-        qemuMigrationDstErrorSave(driver, vm->def->name,
-                                  qemuMonitorLastError(priv->mon));
-    }
-
-    event = virDomainEventLifecycleNewFromObj(vm, VIR_DOMAIN_EVENT_STOPPED,
-                                              eventReason);
-    qemuProcessStop(vm, stopReason, VIR_ASYNC_JOB_NONE, stopFlags);
-    virDomainAuditStop(vm, auditReason);
-    virObjectEventStateQueue(driver->domainEventState, event);
+    qemuProcessFinishStop(driver, vm, migration);
 
  endjob:
     qemuDomainRemoveInactive(vm, 0, migration);
@@ -4209,13 +4380,14 @@ processNbdkitExitedEvent(virDomainObj *vm,
 
 
 static void
-processShutdownCompletedEvent(virDomainObj *vm)
+processShutdownCompletedEvent(virQEMUDriver *driver,
+                              virDomainObj *vm)
 {
     if (qemuProcessBeginStopJob(vm, VIR_JOB_DESTROY, true) < 0)
         return;
 
     if (virDomainObjIsActive(vm)) {
-        qemuProcessStop(vm, VIR_DOMAIN_SHUTOFF_UNKNOWN, VIR_ASYNC_JOB_NONE, 0);
+        qemuProcessFinishStop(driver, vm, false);
         qemuDomainRemoveInactive(vm, 0, false);
     }
 
@@ -4288,7 +4460,7 @@ qemuProcessEventHandler(void *data,
         processNbdkitExitedEvent(vm, processEvent->data);
         break;
     case QEMU_PROCESS_EVENT_SHUTDOWN_COMPLETED:
-        processShutdownCompletedEvent(vm);
+        processShutdownCompletedEvent(driver, vm);
         break;
     case QEMU_PROCESS_EVENT_LAST:
         break;
@@ -6018,6 +6190,7 @@ qemuDomainRestoreInternal(virQEMUDriver *driver,
     bool sparse = false;
     bool bypass_cache = (flags & VIR_DOMAIN_SAVE_BYPASS_CACHE) != 0;
     g_autoptr(qemuMigrationParams) restoreParams = NULL;
+    virErrorPtr save_err = NULL;
 
     virCheckFlags(QEMU_DOMAIN_RESTORE_FLAGS, -1);
 
@@ -6142,6 +6315,7 @@ qemuDomainRestoreInternal(virQEMUDriver *driver,
         qemuProcessEndJob(vmNew);
 
  cleanup:
+    virErrorPreserveLast(&save_err);
     VIR_FORCE_CLOSE(fd);
     if (virFileWrapperFdClose(wrapperFd) < 0)
         ret = -1;
@@ -6150,6 +6324,7 @@ qemuDomainRestoreInternal(virQEMUDriver *driver,
     if (vmNew && ret < 0)
         qemuDomainRemoveInactive(vmNew, 0, false);
     virDomainObjEndAPI(&vmNew);
+    virErrorRestore(&save_err);
     return ret;
 }
 
@@ -17246,12 +17421,11 @@ qemuDomainGetResctrlMonData(virQEMUDriver *driver,
 
             res = g_new0(virQEMUResctrlMonData, 1);
 
-            /* If virBitmapFormat successfully returns an vcpu string, then
-             * res.vcpus is assigned with an memory space holding it,
-             * let this newly allocated memory buffer to be freed along with
-             * the free of 'res' */
-            res->vcpus = virBitmapFormat(domresmon->vcpus);
-            res->name = g_strdup(virResctrlMonitorGetID(monitor));
+            /* Leave res->vcpus NULL for a whole-process monitor; formatting
+             * its empty bitmap would report an empty vcpus field. */
+            if (!domresmon->wholeProcess)
+                res->vcpus = virBitmapFormat(domresmon->vcpus);
+            res->name = virResctrlMonitorGetName(monitor);
 
             if (virResctrlMonitorGetStats(monitor, (const char **)features,
                                           &res->stats, &res->nstats) < 0)
@@ -17300,8 +17474,9 @@ qemuDomainGetStatsMemoryBandwidth(virQEMUDriver *driver,
     for (i = 0; i < nresdata; i++) {
         virTypedParamListAddString(params, resdata[i]->name,
                                    VIR_DOMAIN_STATS_MEMORY_BANDWIDTH_MONITOR_PREFIX "%zu" VIR_DOMAIN_STATS_MEMORY_BANDWIDTH_MONITOR_SUFFIX_NAME, i);
-        virTypedParamListAddString(params, resdata[i]->vcpus,
-                                   VIR_DOMAIN_STATS_MEMORY_BANDWIDTH_MONITOR_PREFIX "%zu" VIR_DOMAIN_STATS_MEMORY_BANDWIDTH_MONITOR_SUFFIX_VCPUS, i);
+        if (resdata[i]->vcpus)
+            virTypedParamListAddString(params, resdata[i]->vcpus,
+                                       VIR_DOMAIN_STATS_MEMORY_BANDWIDTH_MONITOR_PREFIX "%zu" VIR_DOMAIN_STATS_MEMORY_BANDWIDTH_MONITOR_SUFFIX_VCPUS, i);
         virTypedParamListAddUInt(params, resdata[i]->nstats,
                                  VIR_DOMAIN_STATS_MEMORY_BANDWIDTH_MONITOR_PREFIX "%zu" VIR_DOMAIN_STATS_MEMORY_BANDWIDTH_MONITOR_SUFFIX_NODE_COUNT, i);
 
@@ -17365,8 +17540,9 @@ qemuDomainGetStatsEnergy(virQEMUDriver *driver,
 
         virTypedParamListAddString(params, resdata[i]->name,
                                    VIR_DOMAIN_STATS_CPU_ENERGY_MONITOR_PREFIX "%zu" VIR_DOMAIN_STATS_CPU_ENERGY_MONITOR_SUFFIX_NAME, i);
-        virTypedParamListAddString(params, resdata[i]->vcpus,
-                                   VIR_DOMAIN_STATS_CPU_ENERGY_MONITOR_PREFIX "%zu" VIR_DOMAIN_STATS_CPU_ENERGY_MONITOR_SUFFIX_VCPUS, i);
+        if (resdata[i]->vcpus)
+            virTypedParamListAddString(params, resdata[i]->vcpus,
+                                       VIR_DOMAIN_STATS_CPU_ENERGY_MONITOR_PREFIX "%zu" VIR_DOMAIN_STATS_CPU_ENERGY_MONITOR_SUFFIX_VCPUS, i);
         virTypedParamListAddUInt(params, resdata[i]->nstats,
                                  VIR_DOMAIN_STATS_CPU_ENERGY_MONITOR_PREFIX "%zu" VIR_DOMAIN_STATS_CPU_ENERGY_MONITOR_SUFFIX_PKG_COUNT, i);
 
@@ -17413,14 +17589,18 @@ qemuDomainGetStatsCpuCache(virQEMUDriver *driver,
         return;
     }
 
+    if (nresdata == 0)
+        return;
+
     virTypedParamListAddUInt(params, nresdata,
                              VIR_DOMAIN_STATS_CPU_CACHE_MONITOR_COUNT);
 
     for (i = 0; i < nresdata; i++) {
         virTypedParamListAddString(params, resdata[i]->name,
                                    VIR_DOMAIN_STATS_CPU_CACHE_MONITOR_PREFIX "%zu" VIR_DOMAIN_STATS_CPU_CACHE_MONITOR_SUFFIX_NAME, i);
-        virTypedParamListAddString(params, resdata[i]->vcpus,
-                                   VIR_DOMAIN_STATS_CPU_CACHE_MONITOR_PREFIX "%zu" VIR_DOMAIN_STATS_CPU_CACHE_MONITOR_SUFFIX_VCPUS, i);
+        if (resdata[i]->vcpus)
+            virTypedParamListAddString(params, resdata[i]->vcpus,
+                                       VIR_DOMAIN_STATS_CPU_CACHE_MONITOR_PREFIX "%zu" VIR_DOMAIN_STATS_CPU_CACHE_MONITOR_SUFFIX_VCPUS, i);
         virTypedParamListAddUInt(params, resdata[i]->nstats,
                                  VIR_DOMAIN_STATS_CPU_CACHE_MONITOR_PREFIX "%zu" VIR_DOMAIN_STATS_CPU_CACHE_MONITOR_SUFFIX_BANK_COUNT, i);
 

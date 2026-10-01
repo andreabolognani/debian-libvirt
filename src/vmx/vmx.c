@@ -584,10 +584,21 @@ VIR_ENUM_IMPL(virVMXControllerModelSCSI,
 );
 
 static int virVMXParseVNC(virConf *conf, virDomainGraphicsDef **def);
-static int virVMXParseSCSIController(virConf *conf, int controller, bool *present,
-                                     int *virtualDev);
-static int virVMXParseSATAController(virConf *conf, int controller, bool *present);
-static int virVMXParseNVMEController(virConf *conf, int controller, bool *present);
+static int
+virVMXParseSCSIController(virDomainDef *def,
+                          virConf *conf,
+                          int controllerIdx,
+                          bool *present);
+static int
+virVMXParseSATAController(virDomainDef *def,
+                          virConf *conf,
+                          int controllerIdx,
+                          bool *present);
+static int
+virVMXParseNVMEController(virDomainDef *def,
+                          virConf *conf,
+                          int controllerIdx,
+                          bool *present);
 static int virVMXParseDisk(virVMXContext *ctx, virDomainXMLOption *xmlopt,
                            virConf *conf, int device, int busType,
                            int controllerOrBus, int unit, virDomainDiskDef **def,
@@ -946,6 +957,34 @@ virVMXGetConfigBoolean(virConf *conf, const char *name, bool *boolean_,
     return ret;
 }
 
+
+static int
+virVMXPCISlotNumber(virConf *conf,
+                    const char *name,
+                    virDomainDeviceInfo *info)
+{
+    long long slotNumber = -1;
+
+    if (virVMXGetConfigLong(conf, name, &slotNumber, -1, true) < 0)
+        return -1;
+
+    if (slotNumber == -1) {
+        /* missing */
+        return 0;
+    }
+
+    /* The slot number encodes PCI address as FFF.BBBBB.DDDDD, for instance:
+     *   1216 = 0x4c0 = 001.00110.00000b
+     * which gives bus = 6, slot = 0, function = 1.
+     */
+    info->type = VIR_DOMAIN_DEVICE_ADDRESS_TYPE_PCI;
+    info->addr.pci.domain = 0;
+    info->addr.pci.bus = (slotNumber >> 5) & 0x1f;
+    info->addr.pci.slot = slotNumber & 0x1f;
+    info->addr.pci.function = (slotNumber >> 10) & 0x7;
+
+    return 0;
+}
 
 
 static int
@@ -1408,7 +1447,6 @@ virVMXParseConfig(virVMXContext *ctx,
     int bus;
     int port;
     bool present;
-    int scsi_virtualDev[4] = { -1, -1, -1, -1 };
     int unit;
     bool hgfs_disabled = true;
     long long sharedFolder_maxNum = 0;
@@ -1417,7 +1455,6 @@ virVMXParseConfig(virVMXContext *ctx,
     virCPUDef *cpu = NULL;
     char *firmware = NULL;
     g_autofree char *nvram = NULL;
-    size_t saved_ndisks = 0;
 
     if (ctx->parseFileName == NULL) {
         virReportError(VIR_ERR_INTERNAL_ERROR, "%s",
@@ -1739,8 +1776,7 @@ virVMXParseConfig(virVMXContext *ctx,
 
     /* def:disks (scsi) */
     for (controller = 0; controller < 4; ++controller) {
-        if (virVMXParseSCSIController(conf, controller, &present,
-                                      &scsi_virtualDev[controller]) < 0) {
+        if (virVMXParseSCSIController(def, conf, controller, &present) < 0) {
             goto cleanup;
         }
 
@@ -1778,20 +1814,9 @@ virVMXParseConfig(virVMXContext *ctx,
         }
     }
 
-    /* add all the SCSI controllers we've seen, up until the last one that is
-     * currently used by a disk */
-    if (def->ndisks != 0) {
-        virDomainDeviceInfo *info = &def->disks[def->ndisks - 1]->info;
-        for (controller = 0; controller <= info->addr.drive.controller; controller++) {
-            virDomainDefAddController(def, VIR_DOMAIN_CONTROLLER_TYPE_SCSI,
-                                      controller, scsi_virtualDev[controller]);
-        }
-        saved_ndisks = def->ndisks;
-    }
-
     /* def:disks (sata) */
     for (controller = 0; controller < 4; ++controller) {
-        if (virVMXParseSATAController(conf, controller, &present) < 0) {
+        if (virVMXParseSATAController(def, conf, controller, &present) < 0) {
             goto cleanup;
         }
 
@@ -1819,14 +1844,6 @@ virVMXParseConfig(virVMXContext *ctx,
 
             VIR_APPEND_ELEMENT(def->disks, def->ndisks, disk);
         }
-    }
-
-    /* add all the SATA controllers we've seen, up until the last one that is
-     * currently used by a disk */
-    if (def->ndisks - saved_ndisks != 0) {
-        virDomainDeviceInfo *info = &def->disks[def->ndisks - 1]->info;
-        for (controller = 0; controller <= info->addr.drive.controller; controller++)
-            virDomainDefAddController(def, VIR_DOMAIN_CONTROLLER_TYPE_SATA, controller, -1);
     }
 
     /* def:disks (ide) */
@@ -1872,7 +1889,7 @@ virVMXParseConfig(virVMXContext *ctx,
 
     /* def:disks (nvme) */
     for (controller = 0; controller < 4; ++controller) {
-        if (virVMXParseNVMEController(conf, controller, &present) < 0)
+        if (virVMXParseNVMEController(def, conf, controller, &present) < 0)
             goto cleanup;
 
         if (!present)
@@ -2142,30 +2159,30 @@ virVMXParseVNC(virConf *conf, virDomainGraphicsDef **def)
 
 
 static int
-virVMXParseSCSIController(virConf *conf, int controller, bool *present,
-                          int *virtualDev)
+virVMXParseSCSIController(virDomainDef *def,
+                          virConf *conf,
+                          int controllerIdx,
+                          bool *present)
 {
+    virDomainControllerDef *controllerDef = NULL;
     int result = -1;
     char present_name[32];
     char virtualDev_name[32];
     char *virtualDev_string = NULL;
     char *tmp;
+    int virtualDev = -1;
+    g_autofree char *pciSlotNumberName = NULL;
 
-    if (virtualDev == NULL || *virtualDev != -1) {
-        virReportError(VIR_ERR_INTERNAL_ERROR, "%s", _("Invalid argument"));
-        return -1;
-    }
-
-    if (controller < 0 || controller > 3) {
+    if (controllerIdx < 0 || controllerIdx > 3) {
         virReportError(VIR_ERR_INTERNAL_ERROR,
                        _("SCSI controller index %1$d out of [0..3] range"),
-                       controller);
+                       controllerIdx);
         return -1;
     }
 
-    g_snprintf(present_name, sizeof(present_name), "scsi%d.present", controller);
+    g_snprintf(present_name, sizeof(present_name), "scsi%d.present", controllerIdx);
     g_snprintf(virtualDev_name, sizeof(virtualDev_name), "scsi%d.virtualDev",
-               controller);
+               controllerIdx);
 
     if (virVMXGetConfigBoolean(conf, present_name, present, false, true) < 0)
         goto cleanup;
@@ -2186,13 +2203,13 @@ virVMXParseSCSIController(virConf *conf, int controller, bool *present,
         for (; *tmp != '\0'; ++tmp)
             *tmp = g_ascii_tolower(*tmp);
 
-        *virtualDev = virVMXControllerModelSCSITypeFromString(virtualDev_string);
+        virtualDev = virVMXControllerModelSCSITypeFromString(virtualDev_string);
 
-        if (*virtualDev == -1 ||
-            (*virtualDev != VIR_DOMAIN_CONTROLLER_MODEL_SCSI_BUSLOGIC &&
-             *virtualDev != VIR_DOMAIN_CONTROLLER_MODEL_SCSI_LSILOGIC &&
-             *virtualDev != VIR_DOMAIN_CONTROLLER_MODEL_SCSI_LSISAS1068 &&
-             *virtualDev != VIR_DOMAIN_CONTROLLER_MODEL_SCSI_VMPVSCSI)) {
+        if (virtualDev == -1 ||
+            (virtualDev != VIR_DOMAIN_CONTROLLER_MODEL_SCSI_BUSLOGIC &&
+             virtualDev != VIR_DOMAIN_CONTROLLER_MODEL_SCSI_LSILOGIC &&
+             virtualDev != VIR_DOMAIN_CONTROLLER_MODEL_SCSI_LSISAS1068 &&
+             virtualDev != VIR_DOMAIN_CONTROLLER_MODEL_SCSI_VMPVSCSI)) {
             virReportError(VIR_ERR_INTERNAL_ERROR,
                            _("Expecting VMX entry '%1$s' to be 'buslogic' or 'lsilogic' or 'lsisas1068' or 'pvscsi' but found '%2$s'"),
                            virtualDev_name, virtualDev_string);
@@ -2200,8 +2217,15 @@ virVMXParseSCSIController(virConf *conf, int controller, bool *present,
         }
     }
 
-    result = 0;
+    controllerDef = virDomainDefAddController(def, VIR_DOMAIN_CONTROLLER_TYPE_SCSI,
+                                              controllerIdx, virtualDev);
 
+    pciSlotNumberName = g_strdup_printf("scsi%d.pciSlotNumber", controllerIdx);
+
+    if (virVMXPCISlotNumber(conf, pciSlotNumberName, &controllerDef->info) < 0)
+        goto cleanup;
+
+    result = 0;
  cleanup:
     VIR_FREE(virtualDev_string);
 
@@ -2211,20 +2235,36 @@ virVMXParseSCSIController(virConf *conf, int controller, bool *present,
 
 
 static int
-virVMXParseSATAController(virConf *conf, int controller, bool *present)
+virVMXParseSATAController(virDomainDef *def,
+                          virConf *conf,
+                          int controllerIdx,
+                          bool *present)
 {
+    virDomainControllerDef *controllerDef = NULL;
+    g_autofree char *pciSlotNumberName = NULL;
     char present_name[32];
 
-    if (controller < 0 || controller > 3) {
+    if (controllerIdx < 0 || controllerIdx > 3) {
         virReportError(VIR_ERR_INTERNAL_ERROR,
                        _("SATA controller index %1$d out of [0..3] range"),
-                       controller);
+                       controllerIdx);
         return -1;
     }
 
-    g_snprintf(present_name, sizeof(present_name), "sata%d.present", controller);
+    g_snprintf(present_name, sizeof(present_name), "sata%d.present", controllerIdx);
 
     if (virVMXGetConfigBoolean(conf, present_name, present, false, true) < 0)
+        return -1;
+
+    if (!*present)
+        return 0;
+
+    controllerDef = virDomainDefAddController(def, VIR_DOMAIN_CONTROLLER_TYPE_SATA,
+                                              controllerIdx, -1);
+
+    pciSlotNumberName = g_strdup_printf("sata%d.pciSlotNumber", controllerIdx);
+
+    if (virVMXPCISlotNumber(conf, pciSlotNumberName, &controllerDef->info) < 0)
         return -1;
 
     return 0;
@@ -2232,20 +2272,36 @@ virVMXParseSATAController(virConf *conf, int controller, bool *present)
 
 
 static int
-virVMXParseNVMEController(virConf *conf, int controller, bool *present)
+virVMXParseNVMEController(virDomainDef *def,
+                          virConf *conf,
+                          int controllerIdx,
+                          bool *present)
 {
+    virDomainControllerDef *controllerDef = NULL;
+    g_autofree char *pciSlotNumberName = NULL;
     char present_name[32];
 
-    if (controller < 0 || controller > 3) {
+    if (controllerIdx < 0 || controllerIdx > 3) {
         virReportError(VIR_ERR_INTERNAL_ERROR,
                        _("NVMe controller index %1$d out of [0..3] range"),
-                       controller);
+                       controllerIdx);
         return -1;
     }
 
-    g_snprintf(present_name, sizeof(present_name), "nvme%d.present", controller);
+    g_snprintf(present_name, sizeof(present_name), "nvme%d.present", controllerIdx);
 
     if (virVMXGetConfigBoolean(conf, present_name, present, false, true) < 0)
+        return -1;
+
+    if (!*present)
+        return 0;
+
+    controllerDef = virDomainDefAddController(def, VIR_DOMAIN_CONTROLLER_TYPE_NVME,
+                                              controllerIdx, -1);
+
+    pciSlotNumberName = g_strdup_printf("nvme%d.pciSlotNumber", controllerIdx);
+
+    if (virVMXPCISlotNumber(conf, pciSlotNumberName, &controllerDef->info) < 0)
         return -1;
 
     return 0;
@@ -2874,6 +2930,8 @@ virVMXParseEthernet(virConf *conf, int controller, virDomainNetDef **def)
 
     int netmodel = VIR_DOMAIN_NET_MODEL_UNKNOWN;
 
+    g_autofree char *pciSlotNumberName = NULL;
+
     if (def == NULL || *def != NULL) {
         virReportError(VIR_ERR_INTERNAL_ERROR, "%s", _("Invalid argument"));
         return -1;
@@ -3067,6 +3125,11 @@ virVMXParseEthernet(virConf *conf, int controller, virDomainNetDef **def)
                        connectionType_name);
         goto cleanup;
     }
+
+    pciSlotNumberName = g_strdup_printf("ethernet%d.pciSlotNumber", controller);
+
+    if (virVMXPCISlotNumber(conf, pciSlotNumberName, &(*def)->info) < 0)
+        goto cleanup;
 
     (*def)->model = netmodel;
     result = 0;
