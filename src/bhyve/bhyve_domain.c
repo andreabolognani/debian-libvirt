@@ -21,6 +21,7 @@
 
 #include <config.h>
 
+#include "bhyve_firmware.h"
 #include "bhyve_driver.h"
 #include "bhyve_conf.h"
 #include "bhyve_device.h"
@@ -119,7 +120,7 @@ bhyveDomainDefNeedsISAController(virDomainDef *def)
 
 static int
 bhyveDomainDefPostParse(virDomainDef *def,
-                        unsigned int parseFlags G_GNUC_UNUSED,
+                        unsigned int parseFlags,
                         void *opaque,
                         void *parseOpaque G_GNUC_UNUSED)
 {
@@ -130,6 +131,8 @@ bhyveDomainDefPostParse(virDomainDef *def,
     size_t virtio_serial_controllers = 0;
     size_t virtio_serial_existing_controllers = 0;
     size_t virtio_serial_controllers_to_create = 0;
+    bool abiUpdate = !!(parseFlags & VIR_DOMAIN_DEF_PARSE_ABI_UPDATE);
+
     if (!caps)
         return -1;
 
@@ -201,6 +204,12 @@ bhyveDomainDefPostParse(virDomainDef *def,
             cont = virDomainDefAddController(def, VIR_DOMAIN_CONTROLLER_TYPE_VIRTIO_SERIAL, -1, -1);
             cont->opts.vioserial.ports = 16;
         }
+    }
+
+    if (bhyveFirmwareFillDomain(driver, def, abiUpdate) < 0) {
+        if (abiUpdate)
+            return -1;
+        virResetLastError();
     }
 
     return 0;
@@ -511,6 +520,39 @@ bhyveDomainDeviceDefValidate(const virDomainDeviceDef *dev,
 }
 
 
+int
+bhyveValidateLifecycleAction(virDomainLifecycleAction onPoweroff,
+                             virDomainLifecycleAction onReboot,
+                             virDomainLifecycleAction onCrash)
+{
+    if ((onPoweroff != VIR_DOMAIN_LIFECYCLE_ACTION_DESTROY &&
+         onPoweroff != VIR_DOMAIN_LIFECYCLE_ACTION_RESTART) ||
+        (onReboot != VIR_DOMAIN_LIFECYCLE_ACTION_DESTROY &&
+         onReboot != VIR_DOMAIN_LIFECYCLE_ACTION_RESTART)) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("bhyve driver supports only 'restart' and 'destroy' actions for 'on_reboot'/'on_poweroff'"));
+        return -1;
+    }
+
+    if (onCrash != VIR_DOMAIN_LIFECYCLE_ACTION_DESTROY) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("bhyve driver does not support 'on_crash' actions other than 'destroy'"));
+        return -1;
+    }
+
+    return 0;
+}
+
+
+static int
+bhyveValidateDomainLifecycleAction(const virDomainDef *def)
+{
+    return bhyveValidateLifecycleAction(def->onPoweroff,
+                                        def->onReboot,
+                                        def->onCrash);
+}
+
+
 static int
 bhyveDomainDefValidate(const virDomainDef *def,
                        void *opaque G_GNUC_UNUSED,
@@ -597,6 +639,9 @@ bhyveDomainDefValidate(const virDomainDef *def,
                            _("Only 'hard_limit' memory tuning parameter is supported by bhyve"));
             return -1;
     }
+
+    if (bhyveValidateDomainLifecycleAction(def) < 0)
+        return -1;
 
     if (!def->os.loader)
         return 0;

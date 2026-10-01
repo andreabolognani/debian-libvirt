@@ -449,7 +449,9 @@ bhyveProcessPrepareDomain(bhyveConn *driver,
                           virDomainObj *vm,
                           unsigned int flags)
 {
-    if (bhyveFirmwareFillDomain(driver, vm->def, flags) < 0)
+    virCheckFlags(0, -1);
+
+    if (bhyveFirmwareFillDomain(driver, vm->def, false) < 0)
         return -1;
 
     return 0;
@@ -591,6 +593,9 @@ virBhyveProcessStart(bhyveConn *driver,
                      virDomainRunningReason reason,
                      unsigned int flags)
 {
+    if (virDomainObjSetDefTransient(driver->xmlopt, vm, NULL) < 0)
+        return -1;
+
     /* Run an early hook to setup missing devices. */
     if (bhyveProcessStartHook(driver, vm, VIR_HOOK_BHYVE_OP_PREPARE) < 0)
         goto cleanup;
@@ -609,6 +614,7 @@ virBhyveProcessStart(bhyveConn *driver,
  cleanup:
     bhyveProcessStopHook(driver, vm, VIR_HOOK_BHYVE_OP_STOPPED);
     bhyveProcessStopHook(driver, vm, VIR_HOOK_BHYVE_OP_RELEASE);
+    virDomainObjRemoveTransientDef(vm);
 
     return -1;
 }
@@ -883,6 +889,7 @@ virBhyveProcessReconnect(virDomainObj *vm,
         vm->def->id = -1;
         virDomainObjSetState(vm, VIR_DOMAIN_SHUTOFF,
                              VIR_DOMAIN_SHUTOFF_UNKNOWN);
+        virDomainObjRemoveTransientDef(vm);
         ignore_value(virDomainObjSave(vm, data->driver->xmlopt,
                                       BHYVE_STATE_DIR));
     }

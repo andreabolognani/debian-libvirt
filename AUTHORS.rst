@@ -155,6 +155,7 @@ Patches have also been contributed by:
 * Anthony Liguori <aliguori@us.ibm.com>
 * Anthony PERARD <anthony.perard@citrix.com>
 * Antoine Millet <antoine.millet@tdf.fr>
+* Anton Gerasimov <agerasimov@nebius.com>
 * antonios-f <anton.fadeev@red-soft.ru>
 * Antonio Terceiro <terceiro@debian.org>
 * Antoni Segura Puimedon <toni@midokura.com>
@@ -294,6 +295,7 @@ Patches have also been contributed by:
 * Darryl L. Pierce <dpierce@redhat.com>
 * Dave Allan <dallan@redhat.com>
 * David Dai <zdai@linux.vnet.ibm.com>
+* Davide Marro <dmarro@redhat.com>
 * David Jorm <dfj@redhat.com>
 * David Judkovics <djudkovi(a)linux.ibm.com>
 * David Kiarie <davidkiarie4@gmail.com>
@@ -473,6 +475,7 @@ Patches have also been contributed by:
 * ik.nitk <ik.nitk@gmail.com>
 * Ilias Stamatis <stamatis.iliass@gmail.com>
 * Ilja Livenson <ilja.livenson@gmail.com>
+* Ilya Leoshkevich <iii@linux.ibm.com>
 * intrigeri <intrigeri@boum.org>
 * intrigeri <intrigeri@debian.org>
 * Ioanna Alifieraki <ioanna-maria.alifieraki@canonical.com>
@@ -937,6 +940,7 @@ Patches have also been contributed by:
 * Shivaprasad G Bhat <sbhat@linux.vnet.ibm.com>
 * Shivaprasad G Bhat <shivaprasadbhat@gmail.com>
 * Shotaro Gotanda <g.sho1500@gmail.com>
+* shotor <shotor@shotor.com>
 * Shradha Shah <sshah@solarflare.com>
 * Shuang He <shuang.he@zstack.io>
 * Silvan Kaiser <silvan@quobyte.com>
@@ -948,6 +952,7 @@ Patches have also been contributed by:
 * Simon Kobyda <skobyda@redhat.com>
 * Simon McVittie <smcv@debian.org>
 * Simon Rowe <simon.rowe@nutanix.com>
+* Skyter Lin <linskyter@gmail.com>
 * Sławek Kapłoński <slawek@kaplonski.pl>
 * Soren Hansen <soren@linux2go.dk>
 * Spencer Shimko <sshimko@tresys.com>
@@ -1094,6 +1099,7 @@ Patches have also been contributed by:
 * Yan Wang <wangyan122@huawei.com>
 * Yaroslav Kargin <ykargin@virtuozzo.com>
 * Yasuhiko Kamata <belphegor@belbel.or.jp>
+* Yifan Li <yifan2.li@intel.com>
 * Yi Li <yili@winhong.com>
 * Yi Min Zhao <zyimin@linux.ibm.com>
 * Yingle Hou <houyingle@hygon.cn>
