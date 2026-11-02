@@ -26,7 +26,7 @@ index 11005e7..81417ae 100644
 +  ### DEPRECATED ###
 +  include if exists <local/abstractions/libvirt-lxc>
 diff --git a/src/security/apparmor/libvirt-qemu b/src/security/apparmor/libvirt-qemu
-index 9bf5726..ca61f2d 100644
+index 4c6e568..c11d117 100644
 --- a/src/security/apparmor/libvirt-qemu
 +++ b/src/security/apparmor/libvirt-qemu
 @@ -296,3 +296,10 @@
