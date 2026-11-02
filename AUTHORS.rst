@@ -166,6 +166,7 @@ Patches have also been contributed by:
 * Arnaud Patard <apatard@hupstream.com>
 * Aron Griffis <aron.griffis@hp.com>
 * Artem Chernyshev <artem.chernyshev@red-soft.ru>
+* Artem Mukhin <amukhin@fobos-nt.ru>
 * Artur Puzio <contact@puzio.waw.pl>
 * Arun Menon <armenon@redhat.com>
 * Asad Saeed <asad.saeed@acidseed.com>
@@ -494,6 +495,7 @@ Patches have also been contributed by:
 * james robson <jrobson@websense.com>
 * James Shubin <james@shubin.ca>
 * Jamie Strandboge <jamie@canonical.com>
+* Janis Heims <janis.heims@undertheprinter.com>
 * Jan Kiszka <jan.kiszka@siemens.com>
 * Jan Kuparinen <copper_fin@hotmail.com>
 * Jan Palus <atler@pld-linux.org>
@@ -651,6 +653,7 @@ Patches have also been contributed by:
 * lu zhipeng <luzhipeng@cestc.cn>
 * luzhipeng <luzhipeng@cestc.cn>
 * Maciej Wolny <maciej.wolny@codethink.co.uk>
+* Magnus Kulke <magnuskulke@linux.microsoft.com>
 * Malina Salina <malina.salina@protonmail.com>
 * Malte Linke <malte.linke@outlook.com>
 * Manuel VIVES <manuel.vives@diateam.net>
@@ -798,6 +801,7 @@ Patches have also been contributed by:
 * Pany <geekpany@gmail.com>
 * Paolo Bonzini <pbonzini@redhat.com>
 * Paolo Smiraglia <paolo.smiraglia@gmail.com>
+* Partha Sarathi Satapathy <partha.satapathy@oracle.com>
 * Patrice LACHANCE <patlachance@gmail.com>
 * Patrick Dignan <pat_dignan@dell.com>
 * Patrick Magauran <patmagauran.j@gmail.com>
@@ -901,6 +905,7 @@ Patches have also been contributed by:
 * Sascha Silbe <silbe@linux.vnet.ibm.com>
 * Satoru Moriya <satoru.moriya@hds.com>
 * Satoru SATOH <satoru.satoh@gmail.com>
+* sayaoailun <guojianwei007@126.com>
 * Scott Davis <scott.davis@starlab.io>
 * Scott Garfinkle <scottgar@linux.vnet.ibm.com>
 * Scott Garfinkle <seg@us.ibm.com>

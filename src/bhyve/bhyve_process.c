@@ -32,6 +32,7 @@
 #include <net/if.h>
 #include <net/if_tap.h>
 
+#include "bhyve_conf.h"
 #include "bhyve_device.h"
 #include "bhyve_driver.h"
 #include "bhyve_capabilities.h"
@@ -98,9 +99,12 @@ bhyveNetCleanup(virDomainObj *vm)
 }
 
 static void
-virBhyveFormatDevMapFile(const char *vm_name, char **fn_out)
+virBhyveFormatDevMapFile(virBhyveDriverConfig *cfg,
+                         const char *vm_name,
+                         char **fn_out)
 {
-    *fn_out = g_strdup_printf("%s/grub_bhyve-%s-device.map", BHYVE_STATE_DIR, vm_name);
+    *fn_out = g_strdup_printf("%s/grub_bhyve-%s-device.map",
+                              cfg->stateDir, vm_name);
 }
 
 static int
@@ -134,6 +138,78 @@ bhyveProcessStopHook(struct _bhyveConn *driver,
                 VIR_HOOK_SUBOP_END, NULL, xml, NULL);
 }
 
+static pid_t
+bhyveProcessQueryVMPid(virDomainObj *vm)
+{
+    bhyveDomainObjPrivate *priv = vm->privateData;
+    g_autoptr(virCommand) cmd = NULL;
+    g_autofree char *output = NULL;
+    const char *pidstr;
+    char *end = NULL;
+    pid_t pid;
+
+    cmd = virBhyveProcessBuildGetVMPidCmd(priv->driver, vm->def);
+    virCommandSetOutputBuffer(cmd, &output);
+
+    if (virCommandRun(cmd, NULL) < 0)
+        return -1;
+
+    virStringTrimOptionalNewline(output);
+    if (!STRPREFIX(output, "vm pid:\t"))
+        goto malformed;
+
+    pidstr = output + strlen("vm pid:\t");
+    if (virStrToLong_i(pidstr, &end, 10, &pid) < 0 ||
+        pid <= 0 || *end != '\0')
+        goto malformed;
+
+    return pid;
+
+ malformed:
+    virReportError(VIR_ERR_INTERNAL_ERROR,
+                   _("Unable to parse bhyvectl output: %1$s"), output);
+    return -1;
+}
+
+
+static int
+bhyveProcessWaitForVMPid(virDomainObj *vm)
+{
+    virTimeBackOffVar timebackoff;
+
+    if (virTimeBackOffStart(&timebackoff, 1, 5000) < 0)
+        return -1;
+
+    while (virTimeBackOffWait(&timebackoff)) {
+        if (bhyveProcessQueryVMPid(vm) > 0)
+            return 0;
+
+        virResetLastError();
+    }
+
+    return bhyveProcessQueryVMPid(vm) < 0 ? -1 : 0;
+}
+
+
+pid_t
+virBhyveProcessGetBhyvePid(virDomainObj *vm)
+{
+    bhyveDomainObjPrivate *priv = vm->privateData;
+
+    if (vm->pid == 0) {
+        virReportError(VIR_ERR_INTERNAL_ERROR,
+                       _("Invalid PID %1$d for VM"),
+                       (int)vm->pid);
+        return -1;
+    }
+
+    if (priv->driver->privileged)
+        return vm->pid;
+
+    return bhyveProcessQueryVMPid(vm);
+}
+
+
 static int
 bhyveSetResourceLimits(struct _bhyveConn *driver, virDomainObj *vm)
 {
@@ -143,7 +219,13 @@ bhyveSetResourceLimits(struct _bhyveConn *driver, virDomainObj *vm)
         !virMemoryLimitIsSet(vm->def->mem.hard_limit))
         return 0;
 
-    if ((bhyveDriverGetBhyveCaps(driver) & BHYVE_CAP_RCTL) == 0) {
+    if (!driver->privileged) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("resource limits are not supported in unprivileged mode"));
+        return -1;
+    }
+
+    if (!virBhyveCapsGet(bhyveDriverGetBhyveCaps(driver), BHYVE_CAP_RCTL)) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
                        _("Cannot set resource limits: RACCT/RCTL is either not supported or not enabled"));
         return -1;
@@ -152,7 +234,8 @@ bhyveSetResourceLimits(struct _bhyveConn *driver, virDomainObj *vm)
     if (vm->def->blkio.ndevices == 1) {
         device = &vm->def->blkio.devices[0];
 
-        bhyveRctlSetIoLimits(vm->pid, device);
+        if (bhyveRctlSetIoLimits(vm->pid, device) < 0)
+            return -1;
     }
 
     /* rctl(8) uses bytes for these values and def->mem.* uses kibibytes */
@@ -307,8 +390,9 @@ virBhyveProcessStartImpl(struct _bhyveConn *driver,
     virTimeBackOffVar timebackoff;
     int ret = -1, rc;
     bool vmm_appeared = false;
+    g_autoptr(virBhyveDriverConfig) cfg = virBhyveDriverGetConfig(driver);
 
-    logfile = g_strdup_printf("%s/%s.log", BHYVE_LOG_DIR, vm->def->name);
+    logfile = g_strdup_printf("%s/%s.log", cfg->logDir, vm->def->name);
     if ((logfd = open(logfile, O_WRONLY | O_APPEND | O_CREAT,
                       S_IRUSR | S_IWUSR)) < 0) {
         virReportSystemError(errno,
@@ -318,7 +402,7 @@ virBhyveProcessStartImpl(struct _bhyveConn *driver,
     }
 
     VIR_FREE(driver->pidfile);
-    if (!(driver->pidfile = virPidFileBuildPath(BHYVE_STATE_DIR,
+    if (!(driver->pidfile = virPidFileBuildPath(cfg->stateDir,
                                                 vm->def->name))) {
         virReportSystemError(errno,
                              "%s", _("Failed to build pidfile path"));
@@ -351,7 +435,7 @@ virBhyveProcessStartImpl(struct _bhyveConn *driver,
          * domain is ready to be started, so we can build
          * and execute bhyveload command */
 
-        virBhyveFormatDevMapFile(vm->def->name, &devmap_file);
+        virBhyveFormatDevMapFile(cfg, vm->def->name, &devmap_file);
 
         if (!(load_cmd = virBhyveProcessBuildLoadCmd(driver, vm->def,
                                                      devmap_file, &devicemap)))
@@ -409,6 +493,10 @@ virBhyveProcessStartImpl(struct _bhyveConn *driver,
         goto cleanup;
     }
 
+    /* /dev/vmm can appear before the monitor mode IPC socket is ready. */
+    if (!driver->privileged && bhyveProcessWaitForVMPid(vm) < 0)
+        goto cleanup;
+
     vm->def->id = vm->pid;
     virDomainObjSetState(vm, VIR_DOMAIN_RUNNING, reason);
     if ((priv->mon = bhyveMonitorOpen(vm, driver)) == NULL)
@@ -417,8 +505,7 @@ virBhyveProcessStartImpl(struct _bhyveConn *driver,
     if (virBhyveDomainObjStartWorker(vm) < 0)
         goto cleanup;
 
-    if (virDomainObjSave(vm, driver->xmlopt,
-                         BHYVE_STATE_DIR) < 0)
+    if (virDomainObjSave(vm, driver->xmlopt, cfg->stateDir) < 0)
         goto cleanup;
 
     if (bhyveSetResourceLimits(driver, vm) < 0)
@@ -433,8 +520,8 @@ virBhyveProcessStartImpl(struct _bhyveConn *driver,
     if (devicemap != NULL) {
         rc = unlink(devmap_file);
         if (rc < 0 && errno != ENOENT)
-            virReportSystemError(errno, _("cannot unlink file '%1$s'"),
-                                 devmap_file);
+            VIR_WARN("cannot unlink file '%s': %s",
+                     devmap_file, g_strerror(errno));
     }
 
     if (ret < 0)
@@ -533,7 +620,7 @@ bhyvePrepareNVRAMFile(bhyveConn *driver G_GNUC_UNUSED,
 
     if (virFileRewrite(loader->nvram->path,
                        S_IRUSR | S_IWUSR,
-                       0, 0,
+                       -1, -1,
                        bhyvePrepareNVRAMHelper,
                        &data) < 0) {
         return -1;
@@ -593,6 +680,8 @@ virBhyveProcessStart(bhyveConn *driver,
                      virDomainRunningReason reason,
                      unsigned int flags)
 {
+    virErrorPtr save_err = NULL;
+
     if (virDomainObjSetDefTransient(driver->xmlopt, vm, NULL) < 0)
         return -1;
 
@@ -612,9 +701,11 @@ virBhyveProcessStart(bhyveConn *driver,
     return virBhyveProcessStartImpl(driver, vm, reason);
 
  cleanup:
+    virErrorPreserveLast(&save_err);
     bhyveProcessStopHook(driver, vm, VIR_HOOK_BHYVE_OP_STOPPED);
     bhyveProcessStopHook(driver, vm, VIR_HOOK_BHYVE_OP_RELEASE);
     virDomainObjRemoveTransientDef(vm);
+    virErrorRestore(&save_err);
 
     return -1;
 }
@@ -627,6 +718,20 @@ bhyveProcessRemoveDomainStatus(const char *statusDir,
 
     if (unlink(file) < 0 && errno != ENOENT && errno != ENOTDIR) {
         VIR_WARN("Failed to remove domain XML for %s: %s",
+                 name, g_strerror(errno));
+    }
+}
+
+static void
+bhyveProcessRemoveIPCSocket(struct _bhyveConn *driver,
+                            const char *name)
+{
+    g_autofree char *path = g_strdup_printf("%s/%s",
+                                            driver->config->bhyveRunDir,
+                                            name);
+
+    if (unlink(path) < 0 && errno != ENOENT) {
+        VIR_WARN("Failed to remove bhyve IPC socket for %s: %s",
                  name, g_strerror(errno));
     }
 }
@@ -660,6 +765,9 @@ virBhyveProcessStopImpl(struct _bhyveConn *driver,
     g_autoptr(virCommand) cmd = NULL;
     bhyveDomainObjPrivate *priv = vm->privateData;
     bool vm_started = false;
+    virErrorPtr save_err = NULL;
+
+    virErrorPreserveLast(&save_err);
 
     if (vm->pid != 0)
         vm_started = true;
@@ -667,14 +775,15 @@ virBhyveProcessStopImpl(struct _bhyveConn *driver,
     if (!forceCleanup) {
         if (!virDomainObjIsActive(vm)) {
             VIR_DEBUG("VM '%s' not active", vm->def->name);
-            return 0;
+            goto cleanup;
         }
 
         if (!vm_started) {
             virReportError(VIR_ERR_INTERNAL_ERROR,
                            _("Invalid PID %1$d for VM"),
                            (int)vm->pid);
-            return -1;
+            ret = -1;
+            goto cleanup;
         }
     }
 
@@ -729,12 +838,15 @@ virBhyveProcessStopImpl(struct _bhyveConn *driver,
 
     if (vm_started)
         bhyveProcessStopHook(driver, vm, VIR_HOOK_BHYVE_OP_RELEASE);
-    virPidFileDelete(BHYVE_STATE_DIR, vm->def->name);
-    bhyveProcessRemoveDomainStatus(BHYVE_STATE_DIR, vm->def->name);
+    virPidFileDelete(driver->config->stateDir, vm->def->name);
+    bhyveProcessRemoveDomainStatus(driver->config->stateDir, vm->def->name);
+    bhyveProcessRemoveIPCSocket(driver, vm->def->name);
 
     if (restoreDef)
         virDomainObjRemoveTransientDef(vm);
 
+ cleanup:
+    virErrorRestore(&save_err);
     return ret;
 }
 
@@ -750,20 +862,18 @@ virBhyveProcessStop(struct _bhyveConn *driver,
 int
 virBhyveProcessShutdown(virDomainObj *vm)
 {
-    if (vm->pid == 0) {
-        virReportError(VIR_ERR_INTERNAL_ERROR,
-                       _("Invalid PID %1$d for VM"),
-                       (int)vm->pid);
+    pid_t pid;
+
+    if ((pid = virBhyveProcessGetBhyvePid(vm)) < 0)
         return -1;
-    }
 
     /* Bhyve tries to perform ACPI shutdown when it receives
      * SIGTERM signal. So we just issue SIGTERM here and rely
      * on the bhyve monitor to clean things up if process disappears.
      */
-    if (virProcessKill(vm->pid, SIGTERM) != 0) {
-        VIR_WARN("Failed to terminate bhyve process for VM '%s': %s",
-                 vm->def->name, virGetLastErrorMessage());
+    if (virProcessKill(pid, SIGTERM) != 0) {
+        VIR_WARN("Failed to terminate bhyve process for VM '%s' (pid: %d): %s",
+                 vm->def->name, (int)pid, virGetLastErrorMessage());
         return -1;
     }
 
@@ -785,6 +895,17 @@ virBhyveProcessRestart(struct _bhyveConn *driver,
 }
 
 int
+virBhyveProcessReset(struct _bhyveConn *driver, virDomainObj *vm)
+{
+    g_autoptr(virCommand) cmd = virBhyveProcessBuildResetCmd(driver, vm->def);
+
+    if (virCommandRun(cmd, NULL) < 0)
+        return -1;
+
+    return 0;
+}
+
+int
 virBhyveGetDomainTotalCpuStats(virDomainObj *vm,
                                unsigned long long *cpustats)
 {
@@ -793,6 +914,10 @@ virBhyveGetDomainTotalCpuStats(virDomainObj *vm,
     g_autofree char *errbuf = g_new0(char, _POSIX2_LINE_MAX);
     int nprocs;
     int ret = -1;
+    pid_t pid;
+
+    if ((pid = virBhyveProcessGetBhyvePid(vm)) < 0)
+        return -1;
 
     if ((kd = kvm_openfiles(NULL, NULL, NULL, O_RDONLY, errbuf)) == NULL) {
         virReportError(VIR_ERR_SYSTEM_ERROR,
@@ -802,11 +927,11 @@ virBhyveGetDomainTotalCpuStats(virDomainObj *vm,
 
     }
 
-    kp = kvm_getprocs(kd, KERN_PROC_PID, vm->pid, &nprocs);
+    kp = kvm_getprocs(kd, KERN_PROC_PID, pid, &nprocs);
     if (kp == NULL || nprocs != 1) {
         virReportError(VIR_ERR_SYSTEM_ERROR,
                        _("Unable to obtain information about pid: %1$d"),
-                       (int)vm->pid);
+                       (int)pid);
         goto cleanup;
     }
 
@@ -833,7 +958,8 @@ virBhyveProcessReconnect(virDomainObj *vm,
     struct kinfo_proc *kp;
     int nprocs;
     char **proc_argv;
-    char *expected_proctitle = NULL;
+    g_autofree char *expected_proctitle = NULL;
+    pid_t bhyvePid;
     bhyveDomainObjPrivate *priv = vm->privateData;
     g_autoptr(virConnect) conn = NULL;
     size_t i;
@@ -851,22 +977,30 @@ virBhyveProcessReconnect(virDomainObj *vm,
     if (kp == NULL || nprocs != 1)
         goto cleanup;
 
-    expected_proctitle = g_strdup_printf("bhyve: %s", vm->def->name);
+    if (data->driver->privileged) {
+        expected_proctitle = g_strdup_printf("bhyve: %s", vm->def->name);
+        proc_argv = kvm_getargv(data->kd, kp, 0);
+        if (!proc_argv || !proc_argv[0] ||
+            STRNEQ(expected_proctitle, proc_argv[0]))
+            goto cleanup;
+    } else {
+        if ((bhyvePid = bhyveProcessQueryVMPid(vm)) < 0)
+            goto cleanup;
 
-    proc_argv = kvm_getargv(data->kd, kp, 0);
-    if (proc_argv && proc_argv[0]) {
-         if (STREQ(expected_proctitle, proc_argv[0])) {
-             ret = 0;
-             priv->mon = bhyveMonitorOpen(vm, data->driver);
-             if (vm->def->ngraphics == 1 &&
-                 vm->def->graphics[0]->type == VIR_DOMAIN_GRAPHICS_TYPE_VNC) {
-                 int vnc_port = vm->def->graphics[0]->data.vnc.port;
-                 if (virPortAllocatorSetUsed(vnc_port) < 0) {
-                     VIR_WARN("Failed to mark VNC port '%d' as used by '%s'",
-                              vnc_port, vm->def->name);
-                 }
-             }
-         }
+        kp = kvm_getprocs(data->kd, KERN_PROC_PID, bhyvePid, &nprocs);
+        if (kp == NULL || nprocs != 1 || (pid_t)kp->ki_ppid != vm->pid)
+            goto cleanup;
+    }
+
+    ret = 0;
+    priv->mon = bhyveMonitorOpen(vm, data->driver);
+    if (vm->def->ngraphics == 1 &&
+        vm->def->graphics[0]->type == VIR_DOMAIN_GRAPHICS_TYPE_VNC) {
+        int vnc_port = vm->def->graphics[0]->data.vnc.port;
+        if (virPortAllocatorSetUsed(vnc_port) < 0) {
+            VIR_WARN("Failed to mark VNC port '%d' as used by '%s'",
+                     vnc_port, vm->def->name);
+        }
     }
 
     for (i = 0; i < vm->def->nnets; i++) {
@@ -891,11 +1025,10 @@ virBhyveProcessReconnect(virDomainObj *vm,
                              VIR_DOMAIN_SHUTOFF_UNKNOWN);
         virDomainObjRemoveTransientDef(vm);
         ignore_value(virDomainObjSave(vm, data->driver->xmlopt,
-                                      BHYVE_STATE_DIR));
+                                      data->driver->config->stateDir));
     }
 
     virObjectUnlock(vm);
-    VIR_FREE(expected_proctitle);
 
     return ret;
 }

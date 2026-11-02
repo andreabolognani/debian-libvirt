@@ -148,6 +148,7 @@ VIR_ENUM_IMPL(qemuMonitorMigrationStatus,
               "active",
               "pre-switchover",
               "device",
+              "postcopy-device",
               "postcopy-active",
               "postcopy-paused",
               "postcopy-recover",
@@ -1082,7 +1083,7 @@ qemuMonitorEmitShutdown(qemuMonitor *mon, virTristateBool guest,
             qemuDomainSetFakeReboot(vm, true);
     }
 
-    QEMU_MONITOR_CALLBACK(mon, domainShutdown, mon->vm, guest);
+    QEMU_MONITOR_CALLBACK(mon, domainShutdown, mon->vm, guest, reason);
 }
 
 

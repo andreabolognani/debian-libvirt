@@ -115,6 +115,9 @@ bhyveDomainDefNeedsISAController(virDomainDef *def)
     if (def->ngraphics && def->nvideos)
         return true;
 
+    if (def->ntpms)
+        return true;
+
     return false;
 }
 
@@ -154,7 +157,7 @@ bhyveDomainDefPostParse(virDomainDef *def,
     /* When not specified in the domain XML, clock.offset defaults to UTC which is
      * not supported by bhyve on ARM64. So force it to LOCALTIME. */
     if ((def->clock.offset == VIR_DOMAIN_CLOCK_OFFSET_UTC) &&
-        !(bhyveDriverGetBhyveCaps(driver) & BHYVE_CAP_RTC_UTC))
+        !virBhyveCapsGet(bhyveDriverGetBhyveCaps(driver), BHYVE_CAP_RTC_UTC))
         def->clock.offset = VIR_DOMAIN_CLOCK_OFFSET_LOCALTIME;
 
     /* bhyve/arm64 does not provide the bhyveload(8) tool,
@@ -234,7 +237,7 @@ bhyveDomainDiskDefAssignAddress(struct _bhyveConn *driver,
     case VIR_DOMAIN_DISK_BUS_SATA:
         def->info.type = VIR_DOMAIN_DEVICE_ADDRESS_TYPE_DRIVE;
 
-        if ((driver->bhyvecaps & BHYVE_CAP_AHCI32SLOT) != 0) {
+        if (virBhyveCapsGet(driver->bhyvecaps, BHYVE_CAP_AHCI32SLOT)) {
             def->info.addr.drive.controller = idx / 32;
             def->info.addr.drive.unit = idx % 32;
         } else {
@@ -306,6 +309,11 @@ bhyveDomainDeviceDefPostParse(virDomainDeviceDef *dev,
     if (dev->type == VIR_DOMAIN_DEVICE_VIDEO &&
         dev->data.video->type == VIR_DOMAIN_VIDEO_TYPE_DEFAULT) {
         dev->data.video->type = VIR_DOMAIN_VIDEO_TYPE_GOP;
+    }
+
+    if (dev->type == VIR_DOMAIN_DEVICE_TPM &&
+        dev->data.tpm->model == VIR_DOMAIN_TPM_MODEL_DEFAULT) {
+        dev->data.tpm->model = VIR_DOMAIN_TPM_MODEL_CRB;
     }
 
     if (dev->type == VIR_DOMAIN_DEVICE_CHR &&
@@ -454,6 +462,15 @@ bhyveDomainDeviceDefValidate(const virDomainDeviceDef *dev,
     case VIR_DOMAIN_DEVICE_DISK: {
         virDomainDiskDef *disk = dev->data.disk;
 
+        if ((disk->bus == VIR_DOMAIN_DISK_BUS_SATA ||
+             disk->bus == VIR_DOMAIN_DISK_BUS_VIRTIO) &&
+            disk->info.bootIndex > INT_MAX) {
+            virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
+                           _("boot order '%1$u' is greater than bhyve's maximum of %2$d"),
+                           disk->info.bootIndex, INT_MAX);
+            return -1;
+        }
+
         if (disk->rotation_rate &&
             disk->bus != VIR_DOMAIN_DISK_BUS_SATA) {
             virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
@@ -509,10 +526,32 @@ bhyveDomainDeviceDefValidate(const virDomainDeviceDef *dev,
     case VIR_DOMAIN_DEVICE_SHMEM:
     case VIR_DOMAIN_DEVICE_SMARTCARD:
     case VIR_DOMAIN_DEVICE_SOUND:
-    case VIR_DOMAIN_DEVICE_TPM:
     case VIR_DOMAIN_DEVICE_VIDEO:
     case VIR_DOMAIN_DEVICE_VSOCK:
     case VIR_DOMAIN_DEVICE_WATCHDOG:
+        break;
+
+    case VIR_DOMAIN_DEVICE_TPM:
+        if (dev->data.tpm->type != VIR_DOMAIN_TPM_TYPE_EXTERNAL) {
+            virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                           _("Only 'external' TPM device backend is supported"));
+            return -1;
+        }
+
+        if (dev->data.tpm->model != VIR_DOMAIN_TPM_MODEL_DEFAULT &&
+            dev->data.tpm->model != VIR_DOMAIN_TPM_MODEL_CRB) {
+            virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
+                           _("TPM model '%1$s' is not supported by bhyve"),
+                           virDomainTPMModelTypeToString(dev->data.tpm->model));
+            return -1;
+        }
+
+        if (virStringHasChars(dev->data.tpm->data.external.source->data.nix.path,
+                              ",")) {
+            virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                           _("Commas (',') are not allowed in UNIX socket paths"));
+            return -1;
+        }
         break;
     }
 
@@ -555,9 +594,10 @@ bhyveValidateDomainLifecycleAction(const virDomainDef *def)
 
 static int
 bhyveDomainDefValidate(const virDomainDef *def,
-                       void *opaque G_GNUC_UNUSED,
+                       void *opaque,
                        void *parseOpaque G_GNUC_UNUSED)
 {
+    struct _bhyveConn *driver = opaque;
     size_t i;
     size_t ncells;
     virStorageSource *src = NULL;
@@ -586,6 +626,12 @@ bhyveDomainDefValidate(const virDomainDef *def,
 
             g_hash_table_add(nvme_controllers, GINT_TO_POINTER(nvme_ctrl));
         }
+    }
+
+    if (def->ntpms > 1) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("bhyve only supports a single TPM device"));
+        return -1;
     }
 
     if (def->nhostdevs && !def->mem.locked) {
@@ -635,9 +681,23 @@ bhyveDomainDefValidate(const virDomainDef *def,
     if (virMemoryLimitIsSet(def->mem.soft_limit) ||
         virMemoryLimitIsSet(def->mem.swap_hard_limit) ||
         def->mem.min_guarantee) {
-            virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                           _("Only 'hard_limit' memory tuning parameter is supported by bhyve"));
-            return -1;
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("Only 'hard_limit' memory tuning parameter is supported by bhyve"));
+        return -1;
+    }
+
+    if (!driver->privileged &&
+        (def->blkio.ndevices > 0 ||
+         virMemoryLimitIsSet(def->mem.hard_limit))) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("resource limits are not supported in unprivileged mode"));
+        return -1;
+    }
+
+    if (!driver->privileged && !def->os.loader) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("only UEFI boot is supported in unprivileged mode"));
+        return -1;
     }
 
     if (bhyveValidateDomainLifecycleAction(def) < 0)
@@ -799,14 +859,15 @@ virBhyveDomainObjStopWorker(virDomainObj *dom)
 }
 
 int
-bhyveDomainNamePathsCleanup(const char *name,
+bhyveDomainNamePathsCleanup(virBhyveDriverConfig *cfg,
+                            const char *name,
                             bool bestEffort)
 {
     g_autofree char *cfg_file = NULL;
     g_autofree char *autostart_link = NULL;
 
-    cfg_file = virDomainConfigFile(BHYVE_CONFIG_DIR, name);
-    autostart_link = virDomainConfigFile(BHYVE_AUTOSTART_DIR, name);
+    cfg_file = virDomainConfigFile(cfg->configDir, name);
+    autostart_link = virDomainConfigFile(cfg->autostartDir, name);
 
     if (virFileExists(cfg_file) &&
         unlink(cfg_file) < 0) {
