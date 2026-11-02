@@ -211,7 +211,8 @@ bhyveConnectURIProbe(char **uri)
     if (bhyve_driver == NULL)
         return 0;
 
-    *uri = g_strdup("bhyve:///system");
+    *uri = g_strdup(bhyve_driver->privileged ?
+                    "bhyve:///system" : "bhyve:///session");
     return 1;
 }
 
@@ -224,18 +225,16 @@ bhyveConnectOpen(virConnectPtr conn,
 {
     virCheckFlags(VIR_CONNECT_RO, VIR_DRV_OPEN_ERROR);
 
-    if (STRNEQ(conn->uri->path, "/system")) {
-        virReportError(VIR_ERR_INTERNAL_ERROR,
-                       _("Unexpected bhyve URI path '%1$s', try bhyve:///system"),
-                       conn->uri->path);
-        return VIR_DRV_OPEN_ERROR;
-    }
-
     if (bhyve_driver == NULL) {
         virReportError(VIR_ERR_INTERNAL_ERROR,
                        "%s", _("bhyve state driver is not active"));
         return VIR_DRV_OPEN_ERROR;
     }
+
+    if (!virConnectValidateURIPath(conn->uri->path,
+                                   "bhyve",
+                                   bhyve_driver->privileged))
+        return VIR_DRV_OPEN_ERROR;
 
     if (virConnectOpenEnsureACL(conn) < 0)
         return VIR_DRV_OPEN_ERROR;
@@ -387,10 +386,12 @@ bhyveDomainGetAutostart(virDomainPtr domain, int *autostart)
 static int
 bhyveDomainSetAutostart(virDomainPtr domain, int autostart)
 {
+    struct _bhyveConn *privconn = domain->conn->privateData;
     virDomainObj *vm;
     char *configFile = NULL;
     char *autostartLink = NULL;
     int ret = -1;
+    g_autoptr(virBhyveDriverConfig) cfg = NULL;
 
     if (!(vm = bhyveDomObjFromDomain(domain)))
         goto cleanup;
@@ -406,15 +407,17 @@ bhyveDomainSetAutostart(virDomainPtr domain, int autostart)
 
     autostart = (autostart != 0);
 
+    cfg = virBhyveDriverGetConfig(privconn);
+
     if (vm->autostart != autostart) {
-        configFile = virDomainConfigFile(BHYVE_CONFIG_DIR, vm->def->name);
-        autostartLink = virDomainConfigFile(BHYVE_AUTOSTART_DIR, vm->def->name);
+        configFile = virDomainConfigFile(cfg->configDir, vm->def->name);
+        autostartLink = virDomainConfigFile(cfg->autostartDir, vm->def->name);
 
         if (autostart) {
-            if (g_mkdir_with_parents(BHYVE_AUTOSTART_DIR, 0777) < 0) {
+            if (g_mkdir_with_parents(cfg->autostartDir, 0777) < 0) {
                 virReportSystemError(errno,
                                      _("cannot create autostart directory %1$s"),
-                                     BHYVE_AUTOSTART_DIR);
+                                     cfg->autostartDir);
                 goto cleanup;
             }
 
@@ -541,6 +544,7 @@ bhyveDomainDefineXMLFlags(virConnectPtr conn, const char *xml, unsigned int flag
     virDomainObj *vm = NULL;
     virObjectEvent *event = NULL;
     g_autoptr(virCaps) caps = NULL;
+    g_autoptr(virBhyveDriverConfig) cfg = virBhyveDriverGetConfig(privconn);
     unsigned int parse_flags = VIR_DOMAIN_DEF_PARSE_INACTIVE |
                                VIR_DOMAIN_DEF_PARSE_ABI_UPDATE;
 
@@ -579,7 +583,7 @@ bhyveDomainDefineXMLFlags(virConnectPtr conn, const char *xml, unsigned int flag
     vm->persistent = 1;
 
     if (virDomainDefSave(vm->newDef ? vm->newDef : vm->def,
-                         privconn->xmlopt, BHYVE_CONFIG_DIR) < 0) {
+                         privconn->xmlopt, cfg->configDir) < 0) {
         virDomainObjListRemove(privconn->domains, vm);
         goto cleanup;
     }
@@ -612,6 +616,7 @@ bhyveDomainUndefineFlags(virDomainPtr domain, unsigned int flags)
     virObjectEvent *event = NULL;
     virDomainObj *vm;
     g_autofree char *nvram_path = NULL;
+    g_autoptr(virBhyveDriverConfig) cfg = virBhyveDriverGetConfig(privconn);
     int ret = -1;
 
     virCheckFlags(VIR_DOMAIN_UNDEFINE_NVRAM |
@@ -656,8 +661,8 @@ bhyveDomainUndefineFlags(virDomainPtr domain, unsigned int flags)
         }
     }
 
-    if (virDomainDeleteConfig(BHYVE_CONFIG_DIR,
-                              BHYVE_AUTOSTART_DIR,
+    if (virDomainDeleteConfig(cfg->configDir,
+                              cfg->autostartDir,
                               vm) < 0)
         goto cleanup;
 
@@ -778,7 +783,7 @@ bhyveConnectDomainXMLToNative(virConnectPtr conn,
             return NULL;
         }
 
-        if ((bhyveDriverGetBhyveCaps(privconn) & BHYVE_CAP_LPC_BOOTROM) == 0) {
+        if (!virBhyveCapsGet(bhyveDriverGetBhyveCaps(privconn), BHYVE_CAP_LPC_BOOTROM)) {
             virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
                            _("Installed bhyve binary does not support bootrom"));
             return NULL;
@@ -1268,6 +1273,7 @@ bhyveDomainSetMetadata(virDomainPtr dom,
     virConnectPtr conn = dom->conn;
     struct _bhyveConn *privconn = conn->privateData;
     virDomainObj *vm;
+    g_autoptr(virBhyveDriverConfig) cfg = virBhyveDriverGetConfig(privconn);
     int ret = -1;
 
     virCheckFlags(VIR_DOMAIN_AFFECT_LIVE |
@@ -1280,8 +1286,8 @@ bhyveDomainSetMetadata(virDomainPtr dom,
         goto cleanup;
 
     ret = virDomainObjSetMetadata(vm, type, metadata, key, uri,
-                                  privconn->xmlopt, BHYVE_STATE_DIR,
-                                  BHYVE_CONFIG_DIR, flags);
+                                  privconn->xmlopt, cfg->stateDir,
+                                  cfg->configDir, flags);
 
     if (ret == 0) {
         virObjectEvent *ev = NULL;
@@ -1370,13 +1376,14 @@ bhyveStateCleanup(void)
     virObjectUnref(bhyve_driver->xmlopt);
     virSysinfoDefFree(bhyve_driver->hostsysinfo);
     virObjectUnref(bhyve_driver->domainEventState);
-    virObjectUnref(bhyve_driver->config);
     virPortAllocatorRangeFree(bhyve_driver->remotePorts);
+    virBitmapFree(bhyve_driver->bhyvecaps);
 
     if (bhyve_driver->lockFD != -1)
-        virPidFileRelease(BHYVE_STATE_DIR, "driver", bhyve_driver->lockFD);
+        virPidFileRelease(bhyve_driver->config->stateDir, "driver", bhyve_driver->lockFD);
 
     virMutexDestroy(&bhyve_driver->lock);
+    virObjectUnref(bhyve_driver->config);
     VIR_FREE(bhyve_driver->pidfile);
     VIR_FREE(bhyve_driver);
 
@@ -1391,6 +1398,8 @@ bhyveStateInitialize(bool privileged,
                      void *opaque G_GNUC_UNUSED)
 {
     virDomainDriverAutoStartConfig autostartCfg;
+    g_autofree char *configFile = NULL;
+    virBhyveDriverConfig *cfg;
 
     if (root != NULL) {
         virReportError(VIR_ERR_INVALID_ARG, "%s",
@@ -1398,13 +1407,9 @@ bhyveStateInitialize(bool privileged,
         return -1;
     }
 
-    if (!privileged) {
-        VIR_INFO("Not running privileged, disabling driver");
-        return VIR_DRV_STATE_INIT_SKIPPED;
-    }
-
     bhyve_driver = g_new0(bhyveConn, 1);
 
+    bhyve_driver->privileged = privileged;
     bhyve_driver->lockFD = -1;
     if (virMutexInit(&bhyve_driver->lock) < 0) {
         VIR_FREE(bhyve_driver);
@@ -1416,6 +1421,20 @@ bhyveStateInitialize(bool privileged,
 
     if (virBhyveProbeCaps(&bhyve_driver->bhyvecaps) < 0)
         goto cleanup;
+
+    if (!privileged &&
+        !virBhyveCapsGet(bhyveDriverGetBhyveCaps(bhyve_driver), BHYVE_CAP_MONITOR)) {
+        virReportError(VIR_ERR_INVALID_ARG, "%s",
+                       _("bhyve does not support monitor mode, cannot run unprivileged"));
+        goto cleanup;
+    }
+
+    if (!privileged &&
+        !virBhyveCapsGet(bhyveDriverGetBhyveCaps(bhyve_driver), BHYVE_CAP_GET_VMPID)) {
+        virReportError(VIR_ERR_INVALID_ARG, "%s",
+                       _("bhyvectl does not support querying the VM PID, cannot run unprivileged"));
+        goto cleanup;
+    }
 
     if (virBhyveProbeGrubCaps(&bhyve_driver->grubcaps) < 0)
         goto cleanup;
@@ -1435,40 +1454,48 @@ bhyveStateInitialize(bool privileged,
 
     bhyve_driver->hostsysinfo = virSysinfoRead();
 
-    if (!(bhyve_driver->config = virBhyveDriverConfigNew()))
+    if (!(bhyve_driver->config = cfg = virBhyveDriverConfigNew(privileged)))
         goto cleanup;
 
-    if (virBhyveLoadDriverConfig(bhyve_driver->config, SYSCONFDIR "/libvirt/bhyve.conf") < 0)
+    configFile = g_build_filename(cfg->configBaseDir, "bhyve.conf", NULL);
+    if (virBhyveLoadDriverConfig(cfg, configFile) < 0)
         goto cleanup;
 
-    if (g_mkdir_with_parents(BHYVE_LOG_DIR, 0777) < 0) {
+    if (g_mkdir_with_parents(cfg->logDir, 0777) < 0) {
         virReportSystemError(errno,
                              _("Failed to mkdir %1$s"),
-                             BHYVE_LOG_DIR);
+                             cfg->logDir);
         goto cleanup;
     }
 
-    if (g_mkdir_with_parents(BHYVE_STATE_DIR, 0777) < 0) {
+    if (g_mkdir_with_parents(cfg->stateDir, 0777) < 0) {
         virReportSystemError(errno,
                              _("Failed to mkdir %1$s"),
-                             BHYVE_STATE_DIR);
+                             cfg->stateDir);
+        goto cleanup;
+    }
+
+    if (g_mkdir_with_parents(cfg->nvramDir, 0777) < 0) {
+        virReportSystemError(errno,
+                             _("Failed to mkdir %1$s"),
+                             cfg->nvramDir);
         goto cleanup;
     }
 
     if ((bhyve_driver->lockFD =
-         virPidFileAcquire(BHYVE_STATE_DIR, "driver", getpid())) < 0)
+         virPidFileAcquire(cfg->stateDir, "driver", getpid())) < 0)
         goto cleanup;
 
     if (virDomainObjListLoadAllConfigs(bhyve_driver->domains,
-                                       BHYVE_STATE_DIR,
+                                       cfg->stateDir,
                                        NULL, true,
                                        bhyve_driver->xmlopt,
                                        NULL, NULL) < 0)
         goto cleanup;
 
     if (virDomainObjListLoadAllConfigs(bhyve_driver->domains,
-                                       BHYVE_CONFIG_DIR,
-                                       BHYVE_AUTOSTART_DIR, false,
+                                       cfg->configDir,
+                                       cfg->autostartDir, false,
                                        bhyve_driver->xmlopt,
                                        NULL, NULL) < 0)
         goto cleanup;
@@ -1476,7 +1503,7 @@ bhyveStateInitialize(bool privileged,
     virBhyveProcessReconnectAll(bhyve_driver);
 
     autostartCfg = (virDomainDriverAutoStartConfig) {
-        .stateDir = BHYVE_STATE_DIR,
+        .stateDir = cfg->stateDir,
         .callback = bhyveAutostartDomain,
         .opaque = bhyve_driver,
     };
@@ -1489,12 +1516,12 @@ bhyveStateInitialize(bool privileged,
     return VIR_DRV_STATE_INIT_ERROR;
 }
 
-unsigned
+virBitmap *
 bhyveDriverGetBhyveCaps(struct _bhyveConn *driver)
 {
     if (driver != NULL)
         return driver->bhyvecaps;
-    return 0;
+    return NULL;
 }
 
 unsigned
@@ -1750,7 +1777,7 @@ bhyveConnectDomainXMLFromNative(virConnectPtr conn,
 {
     g_autoptr(virDomainDef) def = NULL;
     struct _bhyveConn *privconn = conn->privateData;
-    unsigned bhyveCaps = bhyveDriverGetBhyveCaps(privconn);
+    virBitmap *bhyveCaps = bhyveDriverGetBhyveCaps(privconn);
 
     virCheckFlags(0, NULL);
 
@@ -1882,6 +1909,7 @@ bhyveDomainMemoryStats(virDomainPtr domain,
     unsigned long long rss;
     size_t i = 0;
     int ret = -1;
+    pid_t pid;
 
     virCheckFlags(0, -1);
 
@@ -1894,7 +1922,10 @@ bhyveDomainMemoryStats(virDomainPtr domain,
     if (virDomainMemoryStatsEnsureACL(domain->conn, vm->def) < 0)
         goto cleanup;
 
-    if (virProcessGetStatInfo(NULL, NULL, NULL, NULL, &rss, vm->pid, 0) < 0) {
+    if ((pid = virBhyveProcessGetBhyvePid(vm)) < 0)
+        goto cleanup;
+
+    if (virProcessGetStatInfo(NULL, NULL, NULL, NULL, &rss, pid, 0) < 0) {
         virReportError(VIR_ERR_OPERATION_FAILED, "%s",
                        _("cannot get RSS for domain"));
     } else {
@@ -1940,6 +1971,7 @@ bhyveDomainBlockStats(virDomainPtr domain,
     virDomainObj *vm;
     int ret = -1;
     g_autofree struct kinfo_proc *p = NULL;
+    pid_t pid;
 
     if (!(vm = bhyveDomObjFromDomain(domain)))
         goto cleanup;
@@ -1950,7 +1982,10 @@ bhyveDomainBlockStats(virDomainPtr domain,
     if (virDomainBlockStatsEnsureACL(domain->conn, vm->def) < 0)
         goto cleanup;
 
-    if ((p = bhyveDomainProcGetInfo(vm->pid)) == NULL)
+    if ((pid = virBhyveProcessGetBhyvePid(vm)) < 0)
+        goto cleanup;
+
+    if ((p = bhyveDomainProcGetInfo(pid)) == NULL)
         goto cleanup;
 
     stats->rd_req = p->ki_rusage.ru_inblock;
@@ -2281,6 +2316,7 @@ bhyveDomainGetMemoryParameters(virDomainPtr domain,
                                int *nparams,
                                unsigned int flags)
 {
+    struct _bhyveConn *privconn = domain->conn->privateData;
     virDomainObj *vm = NULL;
     virDomainDef *persistentDef = NULL;
     int ret = -1;
@@ -2295,6 +2331,12 @@ bhyveDomainGetMemoryParameters(virDomainPtr domain,
 
     if (virDomainGetMemoryParametersEnsureACL(domain->conn, vm->def) < 0)
         goto cleanup;
+
+    if (!privconn->privileged) {
+        virReportError(VIR_ERR_OPERATION_UNSUPPORTED, "%s",
+                       _("memory parameters are not supported in unprivileged mode"));
+        goto cleanup;
+    }
 
     if (virDomainObjGetDefs(vm, flags, NULL, &persistentDef) < 0)
         goto cleanup;
@@ -2335,6 +2377,7 @@ bhyveDomainSetMemoryParameters(virDomainPtr domain,
     virDomainDef *persistentDef = NULL;
     virDomainObj *vm = NULL;
     int ret = -1;
+    g_autoptr(virBhyveDriverConfig) cfg = virBhyveDriverGetConfig(privconn);
     unsigned long long hard_limit = 0;
 
     virCheckFlags(VIR_DOMAIN_AFFECT_LIVE |
@@ -2353,6 +2396,12 @@ bhyveDomainSetMemoryParameters(virDomainPtr domain,
     if (virDomainSetMemoryParametersEnsureACL(domain->conn, vm->def, flags) < 0)
         goto cleanup;
 
+    if (!privconn->privileged) {
+        virReportError(VIR_ERR_OPERATION_UNSUPPORTED, "%s",
+                       _("memory parameters are not supported in unprivileged mode"));
+        goto cleanup;
+    }
+
     if (virDomainObjBeginJob(vm, VIR_JOB_MODIFY) < 0)
         goto cleanup;
 
@@ -2363,7 +2412,7 @@ bhyveDomainSetMemoryParameters(virDomainPtr domain,
         return -1;
 
     if (def) {
-        if ((bhyveDriverGetBhyveCaps(privconn) & BHYVE_CAP_RCTL) == 0) {
+        if (!virBhyveCapsGet(bhyveDriverGetBhyveCaps(privconn), BHYVE_CAP_RCTL)) {
             virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
                            _("Cannot set resource limits: RACCT/RCTL is either not supported or not enabled"));
             goto endjob;
@@ -2373,14 +2422,14 @@ bhyveDomainSetMemoryParameters(virDomainPtr domain,
             goto endjob;
 
         def->mem.hard_limit = hard_limit;
-        if (virDomainObjSave(vm, privconn->xmlopt, BHYVE_STATE_DIR) < 0)
+        if (virDomainObjSave(vm, privconn->xmlopt, cfg->stateDir) < 0)
             VIR_WARN("Failed to save status on vm %s", vm->def->name);
     }
 
     if (persistentDef) {
         persistentDef->mem.hard_limit = hard_limit;
 
-        if (virDomainDefSave(persistentDef, privconn->xmlopt, BHYVE_CONFIG_DIR) < 0)
+        if (virDomainDefSave(persistentDef, privconn->xmlopt, cfg->configDir) < 0)
             goto endjob;
     }
 
@@ -2697,6 +2746,7 @@ bhyveDomainRenameCallback(virDomainObj *vm,
     g_autofree char *old_dom_name = NULL;
     g_autofree char *new_dom_cfg_file = NULL;
     g_autofree char *new_dom_autostart_link = NULL;
+    g_autoptr(virBhyveDriverConfig) cfg = virBhyveDriverGetConfig(privconn);
 
     virCheckFlags(0, ret);
 
@@ -2708,13 +2758,13 @@ bhyveDomainRenameCallback(virDomainObj *vm,
 
     new_dom_name = g_strdup(new_name);
 
-    new_dom_cfg_file = virDomainConfigFile(BHYVE_CONFIG_DIR, new_dom_name);
+    new_dom_cfg_file = virDomainConfigFile(cfg->configDir, new_dom_name);
 
-    if (bhyveDomainNamePathsCleanup(new_name, false) < 0)
+    if (bhyveDomainNamePathsCleanup(cfg, new_name, false) < 0)
         goto cleanup;
 
     if (vm->autostart) {
-        new_dom_autostart_link = virDomainConfigFile(BHYVE_AUTOSTART_DIR, new_dom_name);
+        new_dom_autostart_link = virDomainConfigFile(cfg->autostartDir, new_dom_name);
 
         if (symlink(new_dom_cfg_file, new_dom_autostart_link) < 0) {
             virReportSystemError(errno,
@@ -2728,7 +2778,7 @@ bhyveDomainRenameCallback(virDomainObj *vm,
     old_dom_name = g_steal_pointer(&vm->def->name);
     vm->def->name = g_steal_pointer(&new_dom_name);
 
-    if (virDomainDefSave(vm->def, privconn->xmlopt, BHYVE_CONFIG_DIR) < 0)
+    if (virDomainDefSave(vm->def, privconn->xmlopt, cfg->configDir) < 0)
         goto cleanup;
 
     event_old = virDomainEventLifecycleNew(vm->def->id, old_dom_name, vm->def->uuid,
@@ -2750,9 +2800,9 @@ bhyveDomainRenameCallback(virDomainObj *vm,
         }
 
         virErrorPreserveLast(&err);
-        bhyveDomainNamePathsCleanup(new_dom_name, true);
+        bhyveDomainNamePathsCleanup(cfg, new_dom_name, true);
     } else {
-        bhyveDomainNamePathsCleanup(old_dom_name, true);
+        bhyveDomainNamePathsCleanup(cfg, old_dom_name, true);
     }
 
     virErrorRestore(&err);
@@ -2865,6 +2915,7 @@ bhyveDomainSetLifecycleAction(virDomainPtr domain,
     virDomainObj *vm = NULL;
     virDomainDef *def = NULL;
     virDomainDef *persistentDef = NULL;
+    g_autoptr(virBhyveDriverConfig) cfg = virBhyveDriverGetConfig(privconn);
     int ret = -1;
 
     virCheckFlags(VIR_DOMAIN_AFFECT_LIVE |
@@ -2893,7 +2944,7 @@ bhyveDomainSetLifecycleAction(virDomainPtr domain,
         bhyveDomainModifyLifecycleAction(def, type, action);
 
         if (virDomainObjSave(vm, privconn->xmlopt,
-                             BHYVE_STATE_DIR) < 0)
+                             cfg->stateDir) < 0)
             goto endjob;
     }
 
@@ -2901,7 +2952,7 @@ bhyveDomainSetLifecycleAction(virDomainPtr domain,
         bhyveDomainModifyLifecycleAction(persistentDef, type, action);
 
         if (virDomainDefSave(persistentDef, privconn->xmlopt,
-                             BHYVE_CONFIG_DIR) < 0)
+                             cfg->configDir) < 0)
             goto endjob;
     }
 
@@ -2923,6 +2974,7 @@ bhyveDomainAgentSetResponseTimeout(virDomainPtr domain,
     virDomainObj *vm = NULL;
     bhyveDomainObjPrivate *priv = NULL;
     struct _bhyveConn *privconn = domain->conn->privateData;
+    g_autoptr(virBhyveDriverConfig) cfg = virBhyveDriverGetConfig(privconn);
     int ret = -1;
 
     virCheckFlags(0, -1);
@@ -2950,7 +3002,7 @@ bhyveDomainAgentSetResponseTimeout(virDomainPtr domain,
     priv->agentTimeout = timeout;
 
     if (virDomainObjIsActive(vm)) {
-        if (virDomainObjSave(vm, privconn->xmlopt, BHYVE_STATE_DIR) < 0)
+        if (virDomainObjSave(vm, privconn->xmlopt, cfg->stateDir) < 0)
             VIR_WARN("Failed to save status on vm %s", vm->def->name);
     }
 
@@ -3173,6 +3225,33 @@ bhyveDomainGetGuestInfo(virDomainPtr domain,
     goto cleanup;
 }
 
+
+static int
+bhyveDomainReset(virDomainPtr domain, unsigned int flags)
+{
+    virDomainObj *vm;
+    struct _bhyveConn *privconn = domain->conn->privateData;
+    int ret = -1;
+
+    virCheckFlags(0, -1);
+
+    if (!(vm = bhyveDomObjFromDomain(domain)))
+        goto cleanup;
+
+    if (virDomainResetEnsureACL(domain->conn, vm->def) < 0)
+        goto cleanup;
+
+    if (virDomainObjCheckActive(vm) < 0)
+        goto cleanup;
+
+    ret = virBhyveProcessReset(privconn, vm);
+
+ cleanup:
+    virDomainObjEndAPI(&vm);
+    return ret;
+}
+
+
 static virHypervisorDriver bhyveHypervisorDriver = {
     .name = "bhyve",
     .connectURIProbe = bhyveConnectURIProbe,
@@ -3254,6 +3333,7 @@ static virHypervisorDriver bhyveHypervisorDriver = {
     .domainAgentSetResponseTimeout = bhyveDomainAgentSetResponseTimeout, /* 12.7.0 */
     .domainGetGuestInfo = bhyveDomainGetGuestInfo, /* 12.7.0 */
     .domainSetLifecycleAction = bhyveDomainSetLifecycleAction, /* 12.8.0 */
+    .domainReset = bhyveDomainReset, /* 12.9.0 */
 };
 
 

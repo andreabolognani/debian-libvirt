@@ -5691,6 +5691,7 @@ typedef enum {
 typedef enum {
     VIR_DOMAIN_EVENT_UNDEFINED_REMOVED = 0, /* Deleted the config file (Since: 0.5.0) */
     VIR_DOMAIN_EVENT_UNDEFINED_RENAMED = 1, /* Domain was renamed (Since: 1.2.19) */
+    VIR_DOMAIN_EVENT_UNDEFINED_MIGRATED = 2, /* Domain was migrated with VIR_MIGRATE_UNDEFINE_SOURCE flag (Since: 12.9.0) */
 
 # ifdef VIR_ENUM_SENTINELS
     VIR_DOMAIN_EVENT_UNDEFINED_LAST /* (Since: 0.9.10) */
@@ -5805,6 +5806,11 @@ typedef enum {
      * Since: 3.4.0
      */
     VIR_DOMAIN_EVENT_SHUTDOWN_HOST = 2,
+
+    /* Domain finished shutting down because the guest requested a reboot
+     * while the 'on_reboot' lifecycle action was set to 'destroy' (Since: 12.9.0)
+     */
+    VIR_DOMAIN_EVENT_SHUTDOWN_GUEST_RESET = 3,
 
 # ifdef VIR_ENUM_SENTINELS
     VIR_DOMAIN_EVENT_SHUTDOWN_LAST /* (Since: 0.9.10) */

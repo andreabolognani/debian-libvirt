@@ -25,6 +25,7 @@
 #include "viralloc.h"
 #include "virlog.h"
 #include "virstring.h"
+#include "virutil.h"
 #include "bhyve_conf.h"
 #include "bhyve_domain.h"
 #include "configmake.h"
@@ -47,7 +48,7 @@ static int virBhyveConfigOnceInit(void)
 VIR_ONCE_GLOBAL_INIT(virBhyveConfig);
 
 struct _virBhyveDriverConfig *
-virBhyveDriverConfigNew(void)
+virBhyveDriverConfigNew(bool privileged)
 {
     struct _virBhyveDriverConfig *cfg;
 
@@ -57,11 +58,41 @@ virBhyveDriverConfigNew(void)
     if (!(cfg = virObjectNew(virBhyveDriverConfigClass)))
         return NULL;
 
-    cfg->firmwareDir = g_strdup(DATADIR "/uefi-firmware");
-    cfg->libDir = g_strdup_printf("%s/lib/libvirt/bhyve", LOCALSTATEDIR);
-    cfg->nvramDir = g_strdup_printf("%s/nvram", cfg->libDir);
+    if (privileged) {
+        cfg->configBaseDir = g_strdup(SYSCONFDIR "/libvirt");
 
-    cfg->ubootPath = g_strdup(DATADIR "/u-boot/u-boot-bhyve-arm64/u-boot.bin");
+        cfg->firmwareDir = g_strdup(DATADIR "/uefi-firmware");
+        cfg->libDir = g_strdup_printf("%s/lib/libvirt/bhyve", LOCALSTATEDIR);
+        cfg->nvramDir = g_strdup_printf("%s/nvram", cfg->libDir);
+
+        cfg->ubootPath = g_strdup(DATADIR "/u-boot/u-boot-bhyve-arm64/u-boot.bin");
+
+        cfg->configDir = g_strdup_printf("%s/bhyve", cfg->configBaseDir);
+        cfg->autostartDir = g_strdup_printf("%s/bhyve/autostart", cfg->configBaseDir);
+        cfg->stateDir = g_strdup_printf("%s/libvirt/bhyve", RUNSTATEDIR);
+        cfg->bhyveRunDir = g_strdup(RUNSTATEDIR "/bhyve");
+        cfg->logDir = g_strdup_printf("%s/log/libvirt/bhyve", LOCALSTATEDIR);
+    } else {
+        g_autofree char *rundir = NULL;
+        g_autofree char *cachedir = NULL;
+
+        cfg->configBaseDir = virGetUserConfigDirectory();
+
+        cachedir = virGetUserCacheDirectory();
+        rundir = virGetUserRuntimeDirectory();
+
+        cfg->firmwareDir = g_strdup(DATADIR "/uefi-firmware");
+        cfg->libDir = g_strdup_printf("%s/bhyve/lib", cfg->configBaseDir);
+        cfg->nvramDir = g_strdup_printf("%s/bhyve/nvram", cfg->configBaseDir);
+
+        cfg->ubootPath = g_strdup(DATADIR "/u-boot/u-boot-bhyve-arm64/u-boot.bin");
+
+        cfg->configDir = g_strdup_printf("%s/bhyve", cfg->configBaseDir);
+        cfg->autostartDir = g_strdup_printf("%s/bhyve/autostart", cfg->configBaseDir);
+        cfg->stateDir = g_strdup_printf("%s/bhyve/run", rundir);
+        cfg->bhyveRunDir = g_strdup(cfg->stateDir);
+        cfg->logDir = g_strdup_printf("%s/bhyve/log", cachedir);
+    }
 
     cfg->bhyveloadTimeout = 300;
     cfg->bhyveloadTimeoutKill = 15;
@@ -114,9 +145,15 @@ virBhyveDriverConfigDispose(void *obj)
 {
     struct _virBhyveDriverConfig *cfg = obj;
 
+    g_free(cfg->autostartDir);
+    g_free(cfg->configBaseDir);
+    g_free(cfg->configDir);
     g_free(cfg->firmwareDir);
     g_free(cfg->libDir);
+    g_free(cfg->logDir);
     g_free(cfg->nvramDir);
+    g_free(cfg->stateDir);
+    g_free(cfg->bhyveRunDir);
 
     g_free(cfg->ubootPath);
 }

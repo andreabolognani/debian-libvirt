@@ -1,6 +1,6 @@
 project(
   'libvirt', 'c',
-  version: '12.8.0',
+  version: '12.9.0',
   license: 'LGPLv2+',
   meson_version: '>= 0.57.0',
   default_options: [
@@ -1650,37 +1650,18 @@ endif
 
 if not get_option('driver_network').disabled() and conf.has('WITH_LIBVIRTD')
   conf.set('WITH_NETWORK', 1)
-
-  firewall_backend_priority = get_option('firewall_backend_priority')
-  if firewall_backend_priority.length() == 0
-      if host_machine.system() == 'linux'
-          firewall_backend_priority = ['nftables', 'iptables']
-      elif host_machine.system() == 'freebsd'
-          firewall_backend_priority = ['pf']
-      else
-          # No firewall impl on non-Linux so far, so force 'none'
-          # as placeholder
-          firewall_backend_priority = ['none']
-      endif
-  else
-      if host_machine.system() != 'linux'
-          error('firewall backend priority only supported on linux hosts')
-      endif
-  endif
-
-  backends = []
-  foreach backend: firewall_backend_priority
-      backend = 'VIR_FIREWALL_BACKEND_' + backend.to_upper()
-      backends += backend
-  endforeach
-
-  conf.set('FIREWALL_BACKENDS', ', '.join(backends))
 elif get_option('driver_network').enabled()
   error('libvirtd must be enabled to build the network driver')
 endif
 
-if udev_dep.found() and conf.has('WITH_LIBVIRTD')
+if not get_option('driver_nodedev').disabled() and conf.has('WITH_LIBVIRTD') and udev_dep.found()
   conf.set('WITH_NODE_DEVICES', 1)
+elif get_option('driver_nodedev').enabled()
+  if not conf.has('WITH_LIBVIRTD')
+    error('libvirtd must be enabled to build the node device driver')
+  elif not udev_dep.found()
+    error('udev library is required to build the node device driver')
+  endif
 endif
 
 if not get_option('driver_openvz').disabled() and host_machine.system() == 'linux'
@@ -1768,7 +1749,7 @@ if not get_option('driver_qemu').disabled()
   endif
 endif
 
-if not get_option('driver_secrets').disabled() and conf.has('WITH_LIBVIRTD')
+if not get_option('driver_secret').disabled() and conf.has('WITH_LIBVIRTD')
   conf.set('WITH_SECRETS', 1)
 endif
 
@@ -1813,7 +1794,7 @@ endif
 
 use_storage = false
 
-if conf.has('WITH_LIBVIRTD')
+if not get_option('driver_storage').disabled() and conf.has('WITH_LIBVIRTD')
   if not get_option('storage_dir').disabled()
     use_storage = true
     conf.set('WITH_STORAGE_DIR', 1)
@@ -1916,10 +1897,15 @@ if conf.has('WITH_LIBVIRTD')
     use_storage = true
     conf.set('WITH_STORAGE_ZFS', 1)
   endif
-endif
 
-if use_storage
-  conf.set('WITH_STORAGE', 1)
+  if use_storage
+    conf.set('WITH_STORAGE', 1)
+  elif get_option('driver_storage').enabled()
+    error('storage driver enabled but no storage backends enabled')
+  endif
+
+elif get_option('driver_storage').enabled() and not conf.has('WITH_LIBVIRTD')
+  error('libvirtd must be enabled to build the storage driver')
 endif
 
 
@@ -2031,8 +2017,41 @@ endif
 
 # nwfilter should only be compiled for linux, and only if the
 # libvirt daemon is also being compiled
-if conf.has('WITH_LIBVIRTD') and host_machine.system() == 'linux'
+if not get_option('driver_nwfilter').disabled() and conf.has('WITH_LIBVIRTD') and host_machine.system() == 'linux'
   conf.set('WITH_NWFILTER', 1)
+elif get_option('driver_nwfilter').enabled()
+  if not conf.has('WITH_LIBVIRTD')
+    error('libvirtd must be enabled to build the network driver')
+  else
+    error('linux host is required to build the nwfilter driver')
+  endif
+endif
+
+if conf.has('WITH_NWFILTER') or conf.has('WITH_NETWORK')
+  firewall_backend_priority = get_option('firewall_backend_priority')
+  if firewall_backend_priority.length() == 0
+      if host_machine.system() == 'linux'
+          firewall_backend_priority = ['nftables', 'iptables']
+      elif host_machine.system() == 'freebsd'
+          firewall_backend_priority = ['pf']
+      else
+          # No firewall impl on non-Linux so far, so force 'none'
+          # as placeholder
+          firewall_backend_priority = ['none']
+      endif
+  else
+      if host_machine.system() != 'linux'
+          error('firewall backend priority only supported on linux hosts')
+      endif
+  endif
+
+  backends = []
+  foreach backend: firewall_backend_priority
+      backend = 'VIR_FIREWALL_BACKEND_' + backend.to_upper()
+      backends += backend
+  endforeach
+
+  conf.set('FIREWALL_BACKENDS', ', '.join(backends))
 endif
 
 if not get_option('pm_utils').disabled()
@@ -2257,9 +2276,12 @@ driver_summary = {
   'LXC': conf.has('WITH_LXC'),
   'Monolithic libvirtd': conf.has('WITH_MONOLITHIC_LIBVIRTD'),
   'Network': conf.has('WITH_NETWORK'),
+  'Node device': conf.has('WITH_NODE_DEVICES'),
+  'NWFilter': conf.has('WITH_NWFILTER'),
   'OpenVZ': conf.has('WITH_OPENVZ'),
   'QEMU': conf.has('WITH_QEMU'),
   'Remote': conf.has('WITH_REMOTE'),
+  'Storage': conf.has('WITH_STORAGE'),
   'Test': conf.has('WITH_TEST'),
   'VBox': conf.has('WITH_VBOX'),
   'VMware': conf.has('WITH_VMWARE'),
@@ -2373,7 +2395,7 @@ misc_summary = {
   'virt-login-shell': conf.has('WITH_LOGIN_SHELL'),
   'Warning Flags': supported_cc_flags,
 }
-if conf.has('WITH_NETWORK')
+if conf.has('WITH_NWFILTER') or conf.has('WITH_NETWORK')
   misc_summary += {
     'firewall backends': firewall_backend_priority,
   }

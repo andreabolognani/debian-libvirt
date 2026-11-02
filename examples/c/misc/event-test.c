@@ -121,6 +121,9 @@ eventDetailToString(int event,
             case VIR_DOMAIN_EVENT_UNDEFINED_RENAMED:
                 return "Renamed";
 
+            case VIR_DOMAIN_EVENT_UNDEFINED_MIGRATED:
+                return "Migrated";
+
             case VIR_DOMAIN_EVENT_UNDEFINED_LAST:
                 break;
             }
@@ -251,6 +254,9 @@ eventDetailToString(int event,
 
             case VIR_DOMAIN_EVENT_SHUTDOWN_HOST:
                 return "Host request";
+
+            case VIR_DOMAIN_EVENT_SHUTDOWN_GUEST_RESET:
+                return "Guest reboot request";
 
             case VIR_DOMAIN_EVENT_SHUTDOWN_LAST:
                 break;

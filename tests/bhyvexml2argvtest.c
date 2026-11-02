@@ -21,6 +21,7 @@ typedef enum {
     FLAG_EXPECT_FAILURE         = 1 << 0,
     FLAG_EXPECT_PARSE_ERROR     = 1 << 1,
     FLAG_EXPECT_PREPARE_ERROR   = 1 << 2,
+    FLAG_UNPRIVILEGED           = 1 << 3,
 } virBhyveXMLToArgvTestFlags;
 
 static int testCompareXMLToArgvFiles(const char *xml,
@@ -119,6 +120,7 @@ static int testCompareXMLToArgvFiles(const char *xml,
 
 struct testInfo {
     const char *name;
+    const char *argsSuffix;
     unsigned int flags;
 };
 
@@ -134,12 +136,14 @@ testCompareXMLToArgvHelper(const void *data)
 
     xml = g_strdup_printf("%s/bhyvexml2argvdata/%s/bhyvexml2argv-%s.xml",
                           abs_srcdir, arch, info->name);
-    args = g_strdup_printf("%s/bhyvexml2argvdata/%s/bhyvexml2argv-%s.args",
-                           abs_srcdir, arch, info->name);
+    args = g_strdup_printf("%s/bhyvexml2argvdata/%s/bhyvexml2argv-%s%s.args",
+                           abs_srcdir, arch, info->name, info->argsSuffix);
     ldargs = g_strdup_printf("%s/bhyvexml2argvdata/%s/bhyvexml2argv-%s.ldargs",
                              abs_srcdir, arch, info->name);
     dmargs = g_strdup_printf("%s/bhyvexml2argvdata/%s/bhyvexml2argv-%s.devmap",
                              abs_srcdir, arch, info->name);
+
+    driver.privileged = !(info->flags & FLAG_UNPRIVILEGED);
 
     return testCompareXMLToArgvFiles(xml, args, ldargs, dmargs, info->flags);
 }
@@ -162,33 +166,46 @@ mymain(void)
     if (!(driver.remotePorts = virPortAllocatorRangeNew("display", 5900, 65535)))
         return EXIT_FAILURE;
 
-    if (!(driver.config = virBhyveDriverConfigNew()))
+    if (!(driver.config = virBhyveDriverConfigNew(true)))
         return EXIT_FAILURE;
 
     VIR_FREE(driver.config->firmwareDir);
     VIR_FREE(driver.config->nvramDir);
     VIR_FREE(driver.config->ubootPath);
+    VIR_FREE(driver.config->bhyveRunDir);
     driver.config->firmwareDir = g_steal_pointer(&fakefirmwaredir);
     driver.config->nvramDir = g_steal_pointer(&fakenvramdir);
     driver.config->ubootPath = g_steal_pointer(&fakeubootpath);
+    driver.config->bhyveRunDir = g_strdup("/path/to/bhyve/run");
     driver.config->bhyveloadTimeout = 0;
     driver.config->bhyveloadTimeoutKill = 0;
 
-# define DO_TEST_FULL(name, flags) \
+    driver.privileged = true;
+
+# define DO_TEST_FULL_OUTPUT(name, suffix, flags) \
     do { \
         static struct testInfo info = { \
-            name, (flags) \
+            name, suffix, (flags) \
         }; \
-        if (virTestRun("BHYVE XML-2-ARGV " name, \
+        if (virTestRun("BHYVE XML-2-ARGV " name suffix, \
                        testCompareXMLToArgvHelper, &info) < 0) \
             ret = -1; \
     } while (0)
+
+# define DO_TEST_FULL(name, flags) \
+    DO_TEST_FULL_OUTPUT(name, "", flags)
 
 # define DO_TEST(name) \
     DO_TEST_FULL(name, 0)
 
 # define DO_TEST_FAILURE(name) \
     DO_TEST_FULL(name, FLAG_EXPECT_FAILURE)
+
+# define DO_TEST_UNPRIVILEGED_FAILURE(name) \
+    DO_TEST_FULL(name, FLAG_EXPECT_FAILURE | FLAG_UNPRIVILEGED)
+
+# define DO_TEST_UNPRIVILEGED(name) \
+    DO_TEST_FULL_OUTPUT(name, "-unprivileged", FLAG_UNPRIVILEGED)
 
 # define DO_TEST_PARSE_ERROR(name) \
     DO_TEST_FULL(name, FLAG_EXPECT_PARSE_ERROR)
@@ -197,17 +214,28 @@ mymain(void)
     DO_TEST_FULL(name, FLAG_EXPECT_PREPARE_ERROR)
 
     driver.grubcaps = BHYVE_GRUB_CAP_CONSDEV;
-    driver.bhyvecaps = BHYVE_CAP_RTC_UTC | BHYVE_CAP_AHCI32SLOT | \
-                       BHYVE_CAP_NET_E1000 | BHYVE_CAP_LPC_BOOTROM | \
-                       BHYVE_CAP_FBUF | BHYVE_CAP_XHCI | \
-                       BHYVE_CAP_CPUTOPOLOGY | BHYVE_CAP_SOUND_HDA | \
-                       BHYVE_CAP_VNC_PASSWORD | BHYVE_CAP_VIRTIO_9P | \
-                       BHYVE_CAP_NVME | BHYVE_CAP_NUMA;
+    driver.bhyvecaps = virBitmapNew(BHYVE_CAP_LAST);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_RTC_UTC);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_AHCI32SLOT);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_NET_E1000);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_LPC_BOOTROM);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_FBUF);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_XHCI);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_CPUTOPOLOGY);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_SOUND_HDA);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_VNC_PASSWORD);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_VIRTIO_9P);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_NVME);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_NUMA);
+    virBhyveCapsSet(driver.bhyvecaps, BHYVE_CAP_LPC_TPM);
 
     DO_TEST("base");
+    DO_TEST_UNPRIVILEGED_FAILURE("base");
+    DO_TEST("bootorder");
+    DO_TEST_FAILURE("bootorder-invalid-index");
     DO_TEST("wired");
     DO_TEST("acpiapic");
-    driver.bhyvecaps &= ~BHYVE_CAP_ACPI;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_ACPI);
     DO_TEST_FAILURE("acpiapic");
     DO_TEST("disk-cdrom");
     DO_TEST("disk-virtio");
@@ -216,6 +244,7 @@ mymain(void)
     DO_TEST("console");
     DO_TEST("console-master-slave-not-specified");
     DO_TEST("grub-defaults");
+    DO_TEST_UNPRIVILEGED_FAILURE("grub-defaults");
     DO_TEST("grub-bootorder");
     DO_TEST("grub-bootorder2");
     DO_TEST("bhyveload-bootorder");
@@ -226,6 +255,7 @@ mymain(void)
     DO_TEST_FAILURE("bhyveload-bootorder4");
     DO_TEST_PARSE_ERROR("bhyveload-bootorder5");
     DO_TEST("custom-loader");
+    DO_TEST_UNPRIVILEGED_FAILURE("custom-loader");
     DO_TEST("disk-cdrom-grub");
     DO_TEST("serial-grub");
     DO_TEST("localtime");
@@ -233,6 +263,7 @@ mymain(void)
     DO_TEST("passthru");
     DO_TEST("passthru-multiple-devs");
     DO_TEST("uefi");
+    DO_TEST_UNPRIVILEGED("uefi");
     DO_TEST("uefi-nvram");
     DO_TEST("uefi-nvram-template-set");
     DO_TEST("uefi-nvram-template-and-source-set");
@@ -257,7 +288,7 @@ mymain(void)
     DO_TEST("numa");
     DO_TEST_FAILURE("numa-empty-cpuset");
     DO_TEST_FAILURE("numa-too-many-domains");
-    driver.bhyvecaps &= ~BHYVE_CAP_NUMA;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_NUMA);
     DO_TEST_FAILURE("numa");
     fakefirmwaredir = g_steal_pointer(&driver.config->firmwareDir);
     driver.config->firmwareDir = g_steal_pointer(&fakefirmwareemptydir);
@@ -267,13 +298,13 @@ mymain(void)
     DO_TEST_FAILURE("fs-9p-unsupported-type");
     DO_TEST_FAILURE("fs-9p-unsupported-driver");
     DO_TEST_FAILURE("fs-9p-unsupported-accessmode");
-    driver.bhyvecaps &= ~BHYVE_CAP_VIRTIO_9P;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_VIRTIO_9P);
     DO_TEST_FAILURE("fs-9p");
     DO_TEST("virtio-rnd");
     DO_TEST_FAILURE("virtio-rnd-backend-random-non-default-file");
     DO_TEST_FAILURE("virtio-rnd-backend-builtin");
     DO_TEST_FAILURE("virtio-rnd-transitional");
-    driver.bhyvecaps &= ~BHYVE_CAP_VIRTIO_RND;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_VIRTIO_RND);
     DO_TEST_FAILURE("virtio-rnd");
     DO_TEST("serial-tcp");
     DO_TEST("4-consoles");
@@ -293,6 +324,7 @@ mymain(void)
     DO_TEST("virtio-scsi");
     DO_TEST("vcpupin");
     DO_TEST("blkiotune");
+    DO_TEST_UNPRIVILEGED_FAILURE("blkiotune");
     DO_TEST_FAILURE("blkiotune-invalid-device");
     DO_TEST_FAILURE("blkiotune-multiple-devices");
     DO_TEST_FAILURE("blkiotune-weight");
@@ -305,8 +337,16 @@ mymain(void)
     DO_TEST_FAILURE("virtio-console-invalid-name");
     DO_TEST_FAILURE("virtio-console-invalid-path");
     DO_TEST("memtune");
+    DO_TEST_UNPRIVILEGED_FAILURE("memtune");
     DO_TEST_FAILURE("memtune-unsupported-params");
     DO_TEST("sysinfo-smbios");
+    DO_TEST("tpm");
+    DO_TEST("tpm-crb");
+    DO_TEST_FAILURE("tpm-comma-path");
+    DO_TEST_FAILURE("tpm-invalid-model");
+    DO_TEST_FAILURE("tpm-multiple-devices");
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_LPC_TPM);
+    DO_TEST_FAILURE("tpm");
 
     /* Address allocation tests */
     DO_TEST("addr-single-sata-disk");
@@ -319,7 +359,7 @@ mymain(void)
     DO_TEST("addr-non-isa-controller-on-slot-1");
 
     /* The same without 32 devs per controller support */
-    driver.bhyvecaps ^= BHYVE_CAP_AHCI32SLOT;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_AHCI32SLOT);
     DO_TEST("addr-no32devs-single-sata-disk");
     DO_TEST("addr-no32devs-multiple-sata-disks");
     DO_TEST_FAILURE("addr-no32devs-more-than-32-sata-disks");
@@ -329,33 +369,33 @@ mymain(void)
     DO_TEST_FAILURE("xhci-multiple-controllers");
     DO_TEST_FAILURE("xhci-no-devs");
     DO_TEST_FAILURE("xhci-multiple-devs");
-    driver.bhyvecaps ^= BHYVE_CAP_XHCI;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_XHCI);
     DO_TEST_FAILURE("input-xhci-tablet");
 
     driver.grubcaps = 0;
 
     DO_TEST("serial-grub-nocons");
 
-    driver.bhyvecaps &= ~BHYVE_CAP_NET_E1000;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_NET_E1000);
 
     DO_TEST_FAILURE("net-e1000");
 
-    driver.bhyvecaps &= ~BHYVE_CAP_LPC_BOOTROM;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_LPC_BOOTROM);
     DO_TEST_FAILURE("uefi");
 
-    driver.bhyvecaps &= ~BHYVE_CAP_FBUF;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_FBUF);
     DO_TEST_FAILURE("vnc");
 
-    driver.bhyvecaps &= ~BHYVE_CAP_CPUTOPOLOGY;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_CPUTOPOLOGY);
     DO_TEST_FAILURE("cputopology");
 
-    driver.bhyvecaps &= ~BHYVE_CAP_SOUND_HDA;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_SOUND_HDA);
     DO_TEST_FAILURE("sound");
 
-    driver.bhyvecaps &= ~BHYVE_CAP_VNC_PASSWORD;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_VNC_PASSWORD);
     DO_TEST_FAILURE("vnc-password");
 
-    driver.bhyvecaps &= ~BHYVE_CAP_NVME;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_NVME);
     DO_TEST_FAILURE("nvme");
 
     driver.config->bhyveloadTimeout = 300;
@@ -367,9 +407,9 @@ mymain(void)
     virTestSetHostArch(VIR_ARCH_AARCH64);
     driver.caps = virBhyveCapsBuild();
     /* bhyve does not support UTC clock on ARM */
-    driver.bhyvecaps ^= BHYVE_CAP_RTC_UTC;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_RTC_UTC);
     /* bhyve does not support NUMA on ARM */
-    driver.bhyvecaps &= ~BHYVE_CAP_NUMA;
+    virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_NUMA);
 
     DO_TEST("base");
     DO_TEST("console");
@@ -378,6 +418,7 @@ mymain(void)
 
     virObjectUnref(driver.caps);
     virObjectUnref(driver.xmlopt);
+    virBitmapFree(driver.bhyvecaps);
     virPortAllocatorRangeFree(driver.remotePorts);
     virObjectUnref(driver.config);
 
