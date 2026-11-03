@@ -1,8 +1,8 @@
-libvirt (12.9.0-1) UNRELEASED; urgency=medium
+libvirt (12.9.0-1) unstable; urgency=medium
 
   * [965be21] New upstream version 12.9.0
 
- -- Andrea Bolognani <eof@kiyuko.org>  Tue, 03 Nov 2026 00:47:41 +0100
+ -- Andrea Bolognani <eof@kiyuko.org>  Wed, 04 Nov 2026 23:33:17 +0100
 
 libvirt (12.8.0-1) unstable; urgency=medium
 
