@@ -22,6 +22,8 @@ ifeq ($(DEB_HOST_ARCH_OS), linux)
     WITH_DAEMONS              = -Ddriver_libvirtd=enabled -Dlibvirtd=enabled -Dhost_validate=enabled -Dssh_proxy=enabled
     WITH_ESX                  = -Ddriver_esx=enabled -Dcurl=enabled
     WITH_VMWARE               = -Ddriver_vmware=enabled
+    WITH_NODEDEV              = -Ddriver_nodedev=enabled
+    WITH_STORAGE              = -Ddriver_storage=enabled
     WITH_STORAGE_FS           = -Dstorage_fs=enabled
     WITH_STORAGE_DIR          = -Dstorage_dir=enabled
     WITH_STORAGE_LVM          = -Dstorage_lvm=enabled
@@ -37,8 +39,9 @@ ifeq ($(DEB_HOST_ARCH_OS), linux)
     WITH_CAPNG                = -Dcapng=enabled
     WITH_LIBNL                = -Dlibnl=enabled
     WITH_NETWORK              = -Ddriver_network=enabled -Dfirewall_backend_priority=iptables,nftables
+    WITH_NWFILTER             = -Ddriver_nwfilter=enabled
     WITH_INTERFACE            = -Ddriver_interface=enabled
-    WITH_SECRETS              = -Ddriver_secrets=enabled
+    WITH_SECRET               = -Ddriver_secret=enabled
     WITH_OPENVZ               = -Ddriver_openvz=enabled
     WITH_JSON_C               = -Djson_c=enabled
     WITH_POLKIT               = -Dpolkit=enabled
@@ -60,6 +63,8 @@ else
     WITH_DAEMONS              = -Ddriver_libvirtd=disabled -Dlibvirtd=disabled -Dhost_validate=disabled -Dssh_proxy=disabled
     WITH_ESX                  = -Ddriver_esx=disabled -Dcurl=disabled
     WITH_VMWARE               = -Ddriver_vmware=disabled
+    WITH_NODEDEV              = -Ddriver_nodedev=disabled
+    WITH_STORAGE              = -Ddriver_storage=disabled
     WITH_STORAGE_FS           = -Dstorage_fs=disabled
     WITH_STORAGE_DIR          = -Dstorage_dir=disabled
     WITH_STORAGE_LVM          = -Dstorage_lvm=disabled
@@ -75,8 +80,9 @@ else
     WITH_CAPNG                = -Dcapng=disabled
     WITH_LIBNL                = -Dlibnl=disabled
     WITH_NETWORK              = -Ddriver_network=disabled -Dfirewall_backend_priority=iptables,nftables
+    WITH_NWFILTER             = -Ddriver_nwfilter=disabled
     WITH_INTERFACE            = -Ddriver_interface=disabled
-    WITH_SECRETS              = -Ddriver_secrets=disabled
+    WITH_SECRET               = -Ddriver_secret=disabled
     WITH_OPENVZ               = -Ddriver_openvz=disabled
     WITH_POLKIT               = -Dpolkit=disabled
     WITH_JSON_C               = -Djson_c=disabled
@@ -173,6 +179,8 @@ DEB_CONFIGURE_EXTRA_ARGS := \
     $(WITH_POLKIT) \
     $(WITH_SANLOCK) \
     $(WITH_UDEV) \
+    $(WITH_NODEDEV) \
+    $(WITH_STORAGE) \
     $(WITH_STORAGE_FS) \
     $(WITH_STORAGE_DIR) \
     $(WITH_STORAGE_LVM) \
@@ -197,9 +205,10 @@ DEB_CONFIGURE_EXTRA_ARGS := \
     $(WITH_CAPNG) \
     $(WITH_LIBNL) \
     $(WITH_NETWORK) \
+    $(WITH_NWFILTER) \
     -Dnetcf=disabled \
     $(WITH_INTERFACE) \
-    $(WITH_SECRETS) \
+    $(WITH_SECRET) \
     $(WITH_LIBXL) \
     $(WITH_VBOX) \
     $(WITH_LXC) \
