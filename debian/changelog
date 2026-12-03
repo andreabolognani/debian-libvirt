@@ -1,9 +1,9 @@
-libvirt (12.10.0-1) UNRELEASED; urgency=medium
+libvirt (12.10.0-1) unstable; urgency=medium
 
   * [ba3b5a5] New upstream version 12.10.0
     - Fixes CVE-2026-119151
 
- -- Andrea Bolognani <eof@kiyuko.org>  Thu, 03 Dec 2026 20:11:07 +0100
+ -- Andrea Bolognani <eof@kiyuko.org>  Thu, 03 Dec 2026 21:08:46 +0100
 
 libvirt (12.9.0-1) unstable; urgency=medium
 
