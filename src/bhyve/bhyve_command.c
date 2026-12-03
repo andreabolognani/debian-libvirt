@@ -42,6 +42,28 @@
 
 VIR_LOG_INIT("bhyve.bhyve_command");
 
+static void
+bhyveBuildCommonDiskOpts(const virDomainDiskDef *disk,
+                         virBuffer *opt)
+{
+    if (disk->info.bootIndex != 0)
+        virBufferAsprintf(opt, ",bootindex=%u", disk->info.bootIndex);
+
+    if (disk->src->readonly)
+        virBufferAddLit(opt, ",ro");
+
+    if (disk->discard == VIR_DOMAIN_DISK_DISCARD_IGNORE)
+        virBufferAddLit(opt, ",nodelete");
+
+    if (disk->blockio.logical_block_size > 0) {
+        /* sectorsize=logical[/physical] */
+        virBufferAsprintf(opt, ",sectorsize=%u",
+                          disk->blockio.logical_block_size);
+        if (disk->blockio.physical_block_size > 0)
+            virBufferAsprintf(opt, "/%u", disk->blockio.physical_block_size);
+    }
+}
+
 static int
 bhyveBuildNetArgStr(const virDomainDef *def,
                     virDomainNetDef *net,
@@ -49,6 +71,7 @@ bhyveBuildNetArgStr(const virDomainDef *def,
                     virCommand *cmd,
                     bool dryRun)
 {
+    g_auto(virBuffer) netarg = VIR_BUFFER_INITIALIZER;
     char macaddr[VIR_MAC_STRING_BUFLEN];
     char *realifname = NULL;
     const char *brname = NULL;
@@ -97,8 +120,11 @@ bhyveBuildNetArgStr(const virDomainDef *def,
         break;
     case VIR_DOMAIN_NET_TYPE_USER:
         virCommandAddArg(cmd, "-s");
-        virCommandAddArgFormat(cmd, "%d:0,%s,slirp,mac=%s,open",
-                               net->info.addr.pci.slot, nic_model, macaddr);
+        virBufferAsprintf(&netarg, "%d:0,%s,slirp,mac=%s,open",
+                          net->info.addr.pci.slot, nic_model, macaddr);
+        if (net->mtu)
+            virBufferAsprintf(&netarg, ",mtu=%u", net->mtu);
+        virCommandAddArgBuffer(cmd, &netarg);
         return 0;
     case VIR_DOMAIN_NET_TYPE_ETHERNET:
     case VIR_DOMAIN_NET_TYPE_DIRECT:
@@ -125,7 +151,7 @@ bhyveBuildNetArgStr(const virDomainDef *def,
                                            virDomainNetGetActualVirtPortProfile(net),
                                            virDomainNetGetActualVlan(net),
                                            virDomainNetGetActualPortOptionsIsolated(net),
-                                           NULL, 0, NULL,
+                                           NULL, net->mtu, NULL,
                                            VIR_NETDEV_TAP_CREATE_IFUP | VIR_NETDEV_TAP_CREATE_PERSIST) < 0) {
             goto cleanup;
         }
@@ -148,9 +174,12 @@ bhyveBuildNetArgStr(const virDomainDef *def,
 
 
     virCommandAddArg(cmd, "-s");
-    virCommandAddArgFormat(cmd, "%d:0,%s,%s,mac=%s",
-                           net->info.addr.pci.slot, nic_model,
-                           realifname, macaddr);
+    virBufferAsprintf(&netarg, "%d:0,%s,%s,mac=%s",
+                      net->info.addr.pci.slot, nic_model,
+                      realifname, macaddr);
+    if (net->mtu && net->model == VIR_DOMAIN_NET_MODEL_VIRTIO)
+        virBufferAsprintf(&netarg, ",mtu=%u", net->mtu);
+    virCommandAddArgBuffer(cmd, &netarg);
 
     ret = 0;
  cleanup:
@@ -312,7 +341,8 @@ bhyveBuildAHCIControllerArgStr(const virDomainDef *def,
 
         VIR_DEBUG("disk %zu controller %d", i, controller->idx);
 
-        if ((virDomainDiskGetType(disk) != VIR_STORAGE_TYPE_FILE) &&
+        if ((virDomainDiskGetType(disk) != VIR_STORAGE_TYPE_BLOCK) &&
+            (virDomainDiskGetType(disk) != VIR_STORAGE_TYPE_FILE) &&
             (virDomainDiskGetType(disk) != VIR_STORAGE_TYPE_VOLUME)) {
             virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
                            _("unsupported disk type"));
@@ -359,15 +389,14 @@ bhyveBuildAHCIControllerArgStr(const virDomainDef *def,
         if (disk->serial)
             virBufferAsprintf(&device, ",ser=%s", disk->serial);
 
-        if (disk->info.bootIndex != 0)
-            virBufferAsprintf(&device, ",bootindex=%u", disk->info.bootIndex);
-
+        bhyveBuildCommonDiskOpts(disk, &device);
         virBufferAddBuffer(&buf, &device);
     }
 
     virCommandAddArg(cmd, "-s");
-    virCommandAddArgFormat(cmd, "%d:0,ahci%s",
+    virCommandAddArgFormat(cmd, "%d:%d,ahci%s",
                            controller->info.addr.pci.slot,
+                           controller->info.addr.pci.function,
                            virBufferCurrentContent(&buf));
 
     return 0;
@@ -384,7 +413,6 @@ bhyveBuildSCSIControllerArgStr(const virDomainDef *def,
     size_t i;
 
     for (i = 0; i < def->ndisks; i++) {
-        g_auto(virBuffer) device = VIR_BUFFER_INITIALIZER;
         virDomainDiskDef *disk = def->disks[i];
 
         if (disk->bus != VIR_DOMAIN_DISK_BUS_SCSI)
@@ -420,8 +448,9 @@ bhyveBuildSCSIControllerArgStr(const virDomainDef *def,
         }
 
         virCommandAddArg(cmd, "-s");
-        virCommandAddArgFormat(cmd, "%d:0,virtio-scsi,%s",
+        virCommandAddArgFormat(cmd, "%d:%d,virtio-scsi,%s",
                                controller->info.addr.pci.slot,
+                               controller->info.addr.pci.function,
                                virDomainDiskGetSource(disk));
 
         return 0;
@@ -512,11 +541,14 @@ bhyveBuildNVMeControllerArgStr(const virDomainDef *def,
         if (controller->opts.nvmeopts.serial)
             virBufferAsprintf(&opt, ",ser=%s", controller->opts.nvmeopts.serial);
 
+        bhyveBuildCommonDiskOpts(disk, &opt);
+
         nvme_opts = virBufferContentAndReset(&opt);
 
         virCommandAddArg(cmd, "-s");
-        virCommandAddArgFormat(cmd, "%d:0,nvme,%s%s",
+        virCommandAddArgFormat(cmd, "%d:%d,nvme,%s%s",
                                controller->info.addr.pci.slot,
+                               controller->info.addr.pci.function,
                                disk_source,
                                NULLSTR_EMPTY(nvme_opts));
 
@@ -581,7 +613,8 @@ bhyveBuildVirtIODiskArgStr(const virDomainDef *def G_GNUC_UNUSED,
         return -1;
     }
 
-    if ((virDomainDiskGetType(disk) != VIR_STORAGE_TYPE_FILE) &&
+    if ((virDomainDiskGetType(disk) != VIR_STORAGE_TYPE_BLOCK) &&
+        (virDomainDiskGetType(disk) != VIR_STORAGE_TYPE_FILE) &&
         (virDomainDiskGetType(disk) != VIR_STORAGE_TYPE_VOLUME)) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
                        _("unsupported disk type"));
@@ -590,12 +623,12 @@ bhyveBuildVirtIODiskArgStr(const virDomainDef *def G_GNUC_UNUSED,
 
     disk_source = virDomainDiskGetSource(disk);
 
-    if (disk->info.bootIndex != 0)
-        virBufferAsprintf(&opts, ",bootindex=%u", disk->info.bootIndex);
+    bhyveBuildCommonDiskOpts(disk, &opts);
 
     virCommandAddArg(cmd, "-s");
-    virCommandAddArgFormat(cmd, "%d:0,virtio-blk,%s%s",
+    virCommandAddArgFormat(cmd, "%d:%d,virtio-blk,%s%s",
                            disk->info.addr.pci.slot,
+                           disk->info.addr.pci.function,
                            disk_source,
                            virBufferCurrentContent(&opts));
 
@@ -1497,7 +1530,8 @@ virBhyveUsableDisk(virDomainDiskDef *disk)
         return false;
     }
 
-    if ((disk_type != VIR_STORAGE_TYPE_FILE) &&
+    if ((disk_type != VIR_STORAGE_TYPE_BLOCK) &&
+        (disk_type != VIR_STORAGE_TYPE_FILE) &&
         (disk_type != VIR_STORAGE_TYPE_VOLUME) &&
         (disk_type != VIR_STORAGE_TYPE_CTL)) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",

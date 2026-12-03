@@ -1039,6 +1039,13 @@ virDomainDiskDefValidate(const virDomainDef *def,
             return -1;
     }
 
+    if (disk->fua != VIR_TRISTATE_SWITCH_ABSENT &&
+        disk->bus != VIR_DOMAIN_DISK_BUS_VIRTIO) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("'fua' option is available only for virtio disks"));
+            return -1;
+    }
+
     return 0;
 }
 
@@ -3202,6 +3209,10 @@ virDomainIOMMUDefValidate(const virDomainIOMMUDef *iommu)
             iommu->iotlb != VIR_TRISTATE_SWITCH_ABSENT ||
             iommu->aw_bits != 0 ||
             iommu->dma_translation != VIR_TRISTATE_SWITCH_ABSENT ||
+            iommu->scalable_mode != VIR_TRISTATE_SWITCH_ABSENT ||
+            iommu->fsts != VIR_TRISTATE_SWITCH_ABSENT ||
+            iommu->pasid_bits != 0 ||
+            iommu->svm != VIR_TRISTATE_SWITCH_ABSENT ||
             iommu->xtsup != VIR_TRISTATE_SWITCH_ABSENT ||
             iommu->pt != VIR_TRISTATE_SWITCH_ABSENT ||
             iommu->granule != 0) {
@@ -3217,7 +3228,7 @@ virDomainIOMMUDefValidate(const virDomainIOMMUDef *iommu)
              iommu->ssid_size >= 0 ||
              iommu->oas >= 0)) {
             virReportError(VIR_ERR_XML_ERROR,
-                           _("accel must be enabled for iommu model '%1$s' when setting ats, ril, ssidsize, oas, or cmdqv"),
+                           _("'accel' must be enabled for iommu model '%1$s' when setting ats, ril, ssidsize, oas, or cmdqv"),
                            virDomainIOMMUModelTypeToString(iommu->model));
             return -1;
         }
@@ -3228,6 +3239,10 @@ virDomainIOMMUDefValidate(const virDomainIOMMUDef *iommu)
             iommu->eim != VIR_TRISTATE_SWITCH_ABSENT ||
             iommu->iotlb != VIR_TRISTATE_SWITCH_ABSENT ||
             iommu->dma_translation != VIR_TRISTATE_SWITCH_ABSENT ||
+            iommu->scalable_mode != VIR_TRISTATE_SWITCH_ABSENT ||
+            iommu->fsts != VIR_TRISTATE_SWITCH_ABSENT ||
+            iommu->pasid_bits != 0 ||
+            iommu->svm != VIR_TRISTATE_SWITCH_ABSENT ||
             iommu->pci_bus >= 0 ||
             iommu->accel != VIR_TRISTATE_SWITCH_ABSENT ||
             iommu->cmdqv != VIR_TRISTATE_SWITCH_ABSENT ||
@@ -3246,7 +3261,7 @@ virDomainIOMMUDefValidate(const virDomainIOMMUDef *iommu)
          * be assumed to be hypervisor agnostic and thus can live here. */
         if (iommu->aw_bits != 0 && (iommu->aw_bits < 32 || iommu->aw_bits > 64)) {
             virReportError(VIR_ERR_XML_ERROR, "%s",
-                           _("aw-bits must be within [32,64]"));
+                           _("'aw_bits' must be within [32,64]"));
             return -1;
         }
         break;
@@ -3256,6 +3271,10 @@ virDomainIOMMUDefValidate(const virDomainIOMMUDef *iommu)
             iommu->eim != VIR_TRISTATE_SWITCH_ABSENT ||
             iommu->aw_bits != 0 ||
             iommu->dma_translation != VIR_TRISTATE_SWITCH_ABSENT ||
+            iommu->scalable_mode != VIR_TRISTATE_SWITCH_ABSENT ||
+            iommu->fsts != VIR_TRISTATE_SWITCH_ABSENT ||
+            iommu->svm != VIR_TRISTATE_SWITCH_ABSENT ||
+            iommu->pasid_bits != 0 ||
             iommu->pci_bus >= 0 ||
             iommu->accel != VIR_TRISTATE_SWITCH_ABSENT ||
             iommu->cmdqv != VIR_TRISTATE_SWITCH_ABSENT ||
@@ -3286,6 +3305,45 @@ virDomainIOMMUDefValidate(const virDomainIOMMUDef *iommu)
                            _("iommu model '%1$s' doesn't support some additional attributes"),
                            virDomainIOMMUModelTypeToString(iommu->model));
             return -1;
+        }
+
+        if (iommu->scalable_mode != VIR_TRISTATE_SWITCH_ON) {
+            if (iommu->fsts == VIR_TRISTATE_SWITCH_ON) {
+                virReportError(VIR_ERR_XML_ERROR,
+                               _("iommu model '%1$s' 'fsts' requires 'scalable_mode' to be 'on'"),
+                               virDomainIOMMUModelTypeToString(iommu->model));
+                return -1;
+            }
+
+            if (iommu->pasid_bits > 0) {
+                virReportError(VIR_ERR_XML_ERROR,
+                               _("iommu model '%1$s' 'pasid_bits' requires 'scalable_mode' to be 'on'"),
+                               virDomainIOMMUModelTypeToString(iommu->model));
+                return -1;
+            }
+        }
+
+        if (iommu->svm == VIR_TRISTATE_SWITCH_ON) {
+            if (iommu->iotlb != VIR_TRISTATE_SWITCH_ON) {
+                virReportError(VIR_ERR_XML_ERROR,
+                               _("iommu model '%1$s' 'svm' requires 'iotlb' to be 'on'"),
+                               virDomainIOMMUModelTypeToString(iommu->model));
+                return -1;
+            }
+
+            if (iommu->fsts != VIR_TRISTATE_SWITCH_ON) {
+                virReportError(VIR_ERR_XML_ERROR,
+                               _("iommu model '%1$s' 'svm' requires 'fsts' to be 'on'"),
+                               virDomainIOMMUModelTypeToString(iommu->model));
+                return -1;
+            }
+
+            if (iommu->pasid_bits == 0) {
+                virReportError(VIR_ERR_XML_ERROR,
+                               _("iommu model '%1$s' 'svm' requires 'pasid_bits' to be configured (> 0)"),
+                               virDomainIOMMUModelTypeToString(iommu->model));
+                return -1;
+            }
         }
         break;
 

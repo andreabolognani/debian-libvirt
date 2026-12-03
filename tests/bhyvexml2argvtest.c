@@ -237,8 +237,13 @@ mymain(void)
     DO_TEST("acpiapic");
     virBhyveCapsClear(driver.bhyvecaps, BHYVE_CAP_ACPI);
     DO_TEST_FAILURE("acpiapic");
+    DO_TEST("disk-block");
     DO_TEST("disk-cdrom");
     DO_TEST("disk-virtio");
+    DO_TEST("disk-pci-addr");
+    DO_TEST("disk-readonly");
+    DO_TEST("disk-options");
+    DO_TEST_FAILURE("disk-blockio-invalid");
     DO_TEST("macaddr");
     DO_TEST("serial");
     DO_TEST("console");
@@ -260,6 +265,8 @@ mymain(void)
     DO_TEST("serial-grub");
     DO_TEST("localtime");
     DO_TEST("net-e1000");
+    DO_TEST("net-mtu-bridge");
+    DO_TEST("net-mtu-slirp");
     DO_TEST("passthru");
     DO_TEST("passthru-multiple-devs");
     DO_TEST("uefi");

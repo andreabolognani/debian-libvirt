@@ -750,6 +750,21 @@ typedef enum { /* virQEMUCapsFlags grouping marker for syntax-check */
     QEMU_CAPS_ARM_SMMUV3_CMDQV, /* arm-smmuv3.cmdqv */
     QEMU_CAPS_IOTHREAD_POLL_WEIGHT, /* -object iothread.poll-weight */
     QEMU_CAPS_WIN_DMP_GUEST_AWARE, /* 'win-dmp' is offered only to a guest that can use it */
+    QEMU_CAPS_DEVICE_PCIE_UPSTREAM_PORT, /* -device pcie-upstream-port */
+    QEMU_CAPS_DEVICE_PCIE_DOWNSTREAM_PORT, /* -device pcie-downstream-port */
+
+    /* 505 */
+    QEMU_CAPS_PCIE_ROOT_PORT_SPEED, /* pcie-root-port.speed */
+    QEMU_CAPS_PCIE_ROOT_PORT_WIDTH, /* pcie-root-port.width */
+    QEMU_CAPS_VFIO_PCI_ATS, /* vfio-pci.ats */
+    QEMU_CAPS_INTEL_IOMMU_SCALABLE_MODE, /* intel-iommu.scalable-mode */
+    QEMU_CAPS_INTEL_IOMMU_FSTS, /* intel-iommu.fsts */
+
+    /* 510 */
+    QEMU_CAPS_INTEL_IOMMU_PASID_BITS, /* intel-iommu.pasid-bits */
+    QEMU_CAPS_INTEL_IOMMU_SVM, /* intel-iommu.svm */
+    QEMU_CAPS_VIRTIO_BLK_FUA, /* virtio-blk 'fua' support */
+    QEMU_CAPS_HOST_DEVICE_ACCEPT_READ_ONLY, /* 'host_device' block backend has 'accept-read-only-device' property */
 
     QEMU_CAPS_LAST /* this must always be the last item */
 } virQEMUCapsFlags;

@@ -1692,6 +1692,7 @@ mymain(void)
                  ARG_END);
     DO_TEST_CAPS_LATEST("disk-usb-device-model");
     DO_TEST_CAPS_LATEST_PARSE_ERROR("disk-usb-pci");
+    DO_TEST_CAPS_LATEST("disk-misc");
     DO_TEST_CAPS_LATEST("disk-scsi");
     DO_TEST_CAPS_LATEST("disk-scsi-device-auto");
     DO_TEST_CAPS_LATEST("disk-scsi-disk-split");
@@ -2275,6 +2276,7 @@ mymain(void)
     DO_TEST_CAPS_LATEST("hostdev-pci-display-ramfb");
     DO_TEST_CAPS_LATEST("hostdev-vfio");
     DO_TEST_CAPS_LATEST("hostdev-vfio-multidomain");
+    DO_TEST_CAPS_LATEST("hostdev-vfio-ats");
     DO_TEST_CAPS_LATEST("hostdev-mdev-precreated");
     DO_TEST_CAPS_LATEST_PARSE_ERROR("hostdev-mdev-src-address-invalid");
     DO_TEST_CAPS_LATEST_PARSE_ERROR("hostdev-mdev-invalid-target-address");
@@ -2770,6 +2772,11 @@ mymain(void)
      * based on QEMU binary capabilities. We use x86/q35 for the test, but
      * any PCIe machine type (such as aarch64/virt) will behave the same */
     DO_TEST_CAPS_LATEST("pcie-root-port-model-generic");
+    DO_TEST_CAPS_LATEST("pcie-root-port-speed-width");
+    DO_TEST_CAPS_VER_PARSE_ERROR("pcie-root-port-speed-width", "11.0.0");
+    DO_TEST_CAPS_LATEST_PARSE_ERROR("pcie-root-port-speed-ioh3420");
+    DO_TEST_CAPS_LATEST_PARSE_ERROR("pcie-switch-downstream-port-width-xio3130");
+    DO_TEST_CAPS_LATEST_PARSE_ERROR("pci-bridge-speed");
     DO_TEST_CAPS_LATEST("pcie-root-port-model-ioh3420");
     DO_TEST_CAPS_LATEST("pcie-root-port-nohotplug");
 
@@ -2785,7 +2792,13 @@ mymain(void)
     DO_TEST_CAPS_LATEST_PARSE_ERROR("pcie-root-port-too-many");
 
     DO_TEST_CAPS_LATEST("pcie-switch-upstream-port");
+    DO_TEST_CAPS_VER("pcie-switch-upstream-port", "11.1.0");
+    DO_TEST_CAPS_LATEST("pcie-switch-upstream-port-model-generic");
+    DO_TEST_CAPS_VER_PARSE_ERROR("pcie-switch-upstream-port-model-generic", "11.1.0");
     DO_TEST_CAPS_LATEST("pcie-switch-downstream-port");
+    DO_TEST_CAPS_VER("pcie-switch-downstream-port", "11.1.0");
+    DO_TEST_CAPS_LATEST("pcie-switch-downstream-port-model-generic");
+    DO_TEST_CAPS_VER_PARSE_ERROR("pcie-switch-downstream-port-model-generic", "11.1.0");
 
     DO_TEST_CAPS_LATEST("pci-expander-bus");
     DO_TEST_CAPS_LATEST_PARSE_ERROR("pci-expander-bus-bad-node");
@@ -2989,6 +3002,10 @@ mymain(void)
     DO_TEST_CAPS_LATEST("intel-iommu-device-iotlb");
     DO_TEST_CAPS_LATEST("intel-iommu-aw-bits");
     DO_TEST_CAPS_LATEST("intel-iommu-dma-translation");
+    DO_TEST_CAPS_LATEST("intel-iommu-scalable-mode");
+    DO_TEST_CAPS_LATEST("intel-iommu-fsts");
+    DO_TEST_CAPS_LATEST("intel-iommu-pasid-bits");
+    DO_TEST_CAPS_LATEST("intel-iommu-svm");
     DO_TEST_CAPS_LATEST_PARSE_ERROR("intel-iommu-wrong-machine");
     DO_TEST_CAPS_LATEST_ABI_UPDATE("intel-iommu-eim-autoadd");
     DO_TEST_CAPS_LATEST_ABI_UPDATE("intel-iommu-eim-autoadd-v2");

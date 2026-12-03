@@ -4034,7 +4034,7 @@ remoteDispatchAuthSaslStep(virNetServer *server,
     VIR_DEBUG("Step SASL auth %d", virNetServerClientGetFD(client));
     if (virNetServerClientGetAuth(client) != VIR_NET_SERVER_SERVICE_AUTH_SASL ||
         priv->sasl == NULL) {
-        VIR_ERROR(_("client tried invalid SASL start request"));
+        VIR_ERROR(_("client tried invalid SASL step request"));
         goto authfail;
     }
 
@@ -6977,6 +6977,14 @@ remoteDispatchNodeAllocPages(virNetServer *server G_GNUC_UNUSED,
 
     if (!conn)
         goto cleanup;
+
+    if (args->pageSizes.pageSizes_len != args->pageCounts.pageCounts_len) {
+        virReportError(VIR_ERR_RPC,
+                       _("Number of page sizes (%1$u) does not match the number of page counts (%2$u)"),
+                         args->pageSizes.pageSizes_len,
+                         args->pageCounts.pageCounts_len);
+        goto cleanup;
+    }
 
     if ((len = virNodeAllocPages(conn,
                                  args->pageSizes.pageSizes_len,

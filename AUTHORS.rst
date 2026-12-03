@@ -185,6 +185,7 @@ Patches have also been contributed by:
 * Bastian Germann <bastiangermann@fishpost.de>
 * Bastien Orivel <bastien.orivel@diateam.net>
 * Beat Jörg <Beat.Joerg@ssatr.ch>
+* Ben Grande <ben@invisiblethingslab.com>
 * Ben Gray <ben.r.gray@gmail.com>
 * Benjamin <benjamin.loison@CENSORED.fr>
 * Benjamin Cama <benoar@dolka.fr>
@@ -307,6 +308,7 @@ Patches have also been contributed by:
 * David Michael <david@bigbadwolfsecurity.com>
 * David Shane Holden <dpejesh@yahoo.com>
 * David S. Wang <dwang2@cisco.com>
+* David Vrabel <david.vrabel@nutanix.com>
 * David Weber <wb@munzinger.de>
 * Dawid Zamirski <dzamirski@dattobackup.com>
 * Dawid Zamirski <dzamirski@datto.com>
@@ -822,6 +824,7 @@ Patches have also been contributed by:
 * Peter Chubb <Peter.Chubb@data61.csiro.au>
 * Peter Feiner <peter@gridcentric.ca>
 * Peter Kieser <peter@kieser.ca>
+* Peter Krempa <pipo@pipo.sk>
 * Peter Krempa <pkrempa@redhat.com>
 * Peter Robinson <pbrobinson@gmail.com>
 * Philipp Hahn <hahn@univention.de>
@@ -869,6 +872,7 @@ Patches have also been contributed by:
 * Richard W.M. Jones <rjones@redhat.com>
 * Rick Harris <rconradharris@gmail.com>
 * Ricky Tigg <ricky.tigg@gmail.com>
+* Rihards Prieditis <rprieditis@gmail.com>
 * Rikard Falkeborn <rikard.falkeborn@gmail.com>
 * Riku Voipio <riku.voipio@linaro.org>
 * Robin Lee <cheeselee@fedoraproject.org>
@@ -1102,6 +1106,7 @@ Patches have also been contributed by:
 * Yaniv Kaul <ykaul@redhat.com>
 * Yanqiu Zhang <yanqzhan@redhat.com>
 * Yan Wang <wangyan122@huawei.com>
+* Yaroslav Borbat <yaroslav.752@gmail.com>
 * Yaroslav Kargin <ykargin@virtuozzo.com>
 * Yasuhiko Kamata <belphegor@belbel.or.jp>
 * Yifan Li <yifan2.li@intel.com>

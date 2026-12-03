@@ -613,6 +613,7 @@ struct _virDomainDiskDef {
     virDomainDiskModel model;
     virDomainVirtioOptions *virtio;
     virTristateSwitch dpofua; /* only SCSI disks; control of the DPO/FUA cache setting */
+    virTristateSwitch fua; /* only virtio-blk disks; control of the FUA cache setting */
 
     bool diskElementAuth;
     bool diskElementEnc;
@@ -659,6 +660,8 @@ typedef enum {
     VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_IOH3420,
     VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_X3130_UPSTREAM,
     VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_XIO3130_DOWNSTREAM,
+    VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PCIE_UPSTREAM_PORT,
+    VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PCIE_DOWNSTREAM_PORT,
     VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PXB,
     VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PXB_PCIE,
     VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PCIE_ROOT_PORT,
@@ -667,6 +670,30 @@ typedef enum {
 
     VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_LAST
 } virDomainControllerPCIModelName;
+
+typedef enum {
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_DEFAULT = 0,
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_2_5,
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_5,
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_8,
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_16,
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_32,
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_64,
+
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_LAST
+} virDomainControllerPCILinkSpeed;
+
+typedef enum {
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_DEFAULT = 0,
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_1,
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_2,
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_4,
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_8,
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_16,
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_32,
+
+    VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_LAST
+} virDomainControllerPCILinkWidth;
 
 typedef enum {
     VIR_DOMAIN_CONTROLLER_MODEL_SCSI_DEFAULT = -1,
@@ -765,6 +792,10 @@ struct _virDomainPCIControllerOpts {
      * pcie-root-port/pcie-switch-downstream-port, -1 = unspecified */
     int chassis;
     int port;
+    /* speed & width used by pcie-root-port/pcie-switch-upstream-port/
+     * pcie-switch-downstream-port */
+    virDomainControllerPCILinkSpeed speed;
+    virDomainControllerPCILinkWidth width;
     int busNr; /* used by pci-expander-bus, -1 == unspecified */
     int targetIndex; /* used by spapr-pci-host-bridge, -1 == unspecified */
     /* numaNode is a *subelement* of target (to match existing
@@ -1546,6 +1577,8 @@ struct _virDomainTPMEmulatorDef {
         char *name;   /* name read from active profile */
         virDomainTPMProfileRemoveDisabled removeDisabled;
     } profile;
+    virTristateBool backup;
+    virTristateBool fsync;
 };
 
 struct _virDomainTPMDef {
@@ -3106,6 +3139,10 @@ struct _virDomainIOMMUDef {
     int pci_bus;
     virDomainDeviceInfo info;
     virTristateSwitch dma_translation;
+    virTristateSwitch scalable_mode;
+    virTristateSwitch fsts;
+    unsigned int pasid_bits;
+    virTristateSwitch svm;
     virTristateSwitch xtsup;
     virTristateSwitch pt;
     int granule; /* -1 means 'host', 0 unset, page size in KiB otherwise */
@@ -4432,6 +4469,8 @@ VIR_ENUM_DECL(virDomainDiskMirrorState);
 VIR_ENUM_DECL(virDomainController);
 VIR_ENUM_DECL(virDomainControllerModelPCI);
 VIR_ENUM_DECL(virDomainControllerPCIModelName);
+VIR_ENUM_DECL(virDomainControllerPCILinkSpeed);
+VIR_ENUM_DECL(virDomainControllerPCILinkWidth);
 VIR_ENUM_DECL(virDomainControllerModelSCSI);
 VIR_ENUM_DECL(virDomainControllerModelUSB);
 VIR_ENUM_DECL(virDomainControllerModelIDE);
@@ -4841,3 +4880,6 @@ virDomainThrottleFilterFind(const virDomainDiskDef *def,
 bool
 virDomainDefHasTimer(const virDomainDef *def,
                      virDomainTimerNameType name);
+
+bool
+virDomainDefHasIntelIOMMUWithFSTS(const virDomainDef *def);

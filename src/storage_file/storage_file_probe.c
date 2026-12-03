@@ -552,7 +552,8 @@ qcow2GetExtensions(virStorageSource *meta,
         }
 
         case QCOW2_HDR_EXTENSION_DATA_FILE_NAME:
-            if (virBitmapIsBitSet(meta->features, VIR_STORAGE_FILE_FEATURE_DATA_FILE))
+            if (!meta->dataFileRaw &&
+                virBitmapIsBitSet(meta->features, VIR_STORAGE_FILE_FEATURE_DATA_FILE))
                 meta->dataFileRaw = g_strndup(buf + offset, len);
             break;
 
@@ -670,7 +671,8 @@ qcow2GetImageSpecific(virStorageSource *meta,
     if (buf_size > (QCOWX_HDR_CLUSTER_BITS_OFFSET + 4)) {
         int clusterBits = virReadBufInt32BE(buf + QCOWX_HDR_CLUSTER_BITS_OFFSET);
 
-        if (clusterBits > 0)
+        if (clusterBits > 0 &&
+            clusterBits < sizeof(meta->clusterSize) * 8)
             meta->clusterSize = 1ULL << clusterBits;
     }
 
