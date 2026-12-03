@@ -182,6 +182,19 @@ qemuOnOffAuto(virTristateSwitch s)
 }
 
 
+VIR_ENUM_DECL(qemuControllerPCILinkSpeed);
+VIR_ENUM_IMPL(qemuControllerPCILinkSpeed,
+              VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_LAST,
+              "", /* default value, we shouldn't see this */
+              "2_5",
+              "5",
+              "8",
+              "16",
+              "32",
+              "64",
+);
+
+
 static int
 qemuBuildObjectCommandlineFromJSON(virCommand *cmd,
                                    virJSONValue *props)
@@ -1902,6 +1915,7 @@ qemuBuildDiskDeviceProps(const virDomainDef *def,
                               "S:rerror", rpolicy,
                               "A:stats-intervals", &statistics,
                               "T:dpofua", disk->dpofua, /* SCSI-only, ensured by validation */
+                              "T:fua", disk->fua, /* virtio-blk only, ensured by validation */
                               "T:migrate-pr", migrate_pr, /* 'scsi-block' only, ensured by validation */
                               NULL) < 0)
         return NULL;
@@ -2788,6 +2802,25 @@ qemuBuildControllerPCIDevProps(virDomainControllerDef *def,
                        _("Unexpected PCI controller model %1$d"),
                        def->model);
         return -1;
+    }
+
+    /* Options common to all PCIe ports. */
+    if (def->model == VIR_DOMAIN_CONTROLLER_MODEL_PCIE_ROOT_PORT ||
+        def->model == VIR_DOMAIN_CONTROLLER_MODEL_PCIE_SWITCH_UPSTREAM_PORT ||
+        def->model == VIR_DOMAIN_CONTROLLER_MODEL_PCIE_SWITCH_DOWNSTREAM_PORT) {
+        if (pciopts->speed != VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_DEFAULT) {
+            const char *speedstr = qemuControllerPCILinkSpeedTypeToString(pciopts->speed);
+
+            if (virJSONValueObjectAdd(&props, "s:speed", speedstr, NULL) < 0)
+                return -1;
+        }
+
+        if (pciopts->width != VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_DEFAULT) {
+            const char *widthstr = virDomainControllerPCILinkWidthTypeToString(pciopts->width);
+
+            if (virJSONValueObjectAdd(&props, "s:width", widthstr, NULL) < 0)
+                return -1;
+        }
     }
 
     *devprops = g_steal_pointer(&props);
@@ -4777,6 +4810,7 @@ qemuBuildPCIHostdevDevProps(const virDomainDef *def,
                               "B:ramfb", ramfb,
                               "S:iommufd", iommufdId,
                               "S:fd", fdstr,
+                              "S:ats", qemuOnOffAuto(pcisrc->driver.ats),
                               NULL) < 0)
         return NULL;
 
@@ -6343,6 +6377,10 @@ qemuBuildIOMMUCommandLine(virCommand *cmd,
                                       "T:device-iotlb", iommu->iotlb,
                                       "p:aw-bits", iommu->aw_bits,
                                       "T:dma-translation", iommu->dma_translation,
+                                      "T:scalable-mode", iommu->scalable_mode,
+                                      "T:fsts", iommu->fsts,
+                                      "p:pasid-bits", iommu->pasid_bits,
+                                      "T:svm", iommu->svm,
                                       NULL) < 0)
                 return -1;
 

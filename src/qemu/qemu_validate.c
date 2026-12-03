@@ -2826,15 +2826,26 @@ qemuValidateDomainDeviceDefHostdev(const virDomainHostdevDef *hostdev,
                 if (virHostdevIsPCIDeviceWithIOMMUFD(hostdev)) {
                     if (!virQEMUCapsGet(qemuCaps, QEMU_CAPS_OBJECT_IOMMUFD)) {
                         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                                       _("IOMMUFD is not supported by this version of qemu"));
+                                       _("'iommufd' is not supported by this version of qemu"));
                         return -1;
                     }
 
                     if (!virIOMMUFDSupported()) {
                         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                                       _("IOMMUFD is not supported by host kernel"));
+                                       _("'iommufd' is not supported by host kernel"));
                         return -1;
                     }
+                } else if (virDomainDefHasIntelIOMMUWithFSTS(def)) {
+                    virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                                   _("VFIO PCI device assignment without 'iommufd' is not compatible with 'intel' IOMMU with 'fsts'"));
+                    return -1;
+                }
+
+                if (hostdev->source.subsys.u.pci.driver.ats != VIR_TRISTATE_SWITCH_ABSENT &&
+                    !virQEMUCapsGet(qemuCaps, QEMU_CAPS_VFIO_PCI_ATS)) {
+                    virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                                   _("ATS control for VFIO PCI devices is not supported by this version of qemu"));
+                    return -1;
                 }
             }
 
@@ -3454,6 +3465,13 @@ qemuValidateDomainDeviceDefDiskFrontend(const virDomainDiskDef *disk,
             !virQEMUCapsGet(qemuCaps, QEMU_CAPS_VIRTIO_BLK_QUEUE_SIZE)) {
             virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
                            _("queue-size property isn't supported by this QEMU binary"));
+            return -1;
+        }
+
+        if (disk->fua != VIR_TRISTATE_SWITCH_ABSENT &&
+            !virQEMUCapsGet(qemuCaps, QEMU_CAPS_VIRTIO_BLK_FUA)) {
+            virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                           _("'fua' property isn't supported by this QEMU binary"));
             return -1;
         }
         break;
@@ -4250,6 +4268,10 @@ virValidateControllerPCIModelNameToQEMUCaps(int modelName)
         return QEMU_CAPS_DEVICE_X3130_UPSTREAM;
     case VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_XIO3130_DOWNSTREAM:
         return QEMU_CAPS_DEVICE_XIO3130_DOWNSTREAM;
+    case VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PCIE_UPSTREAM_PORT:
+        return QEMU_CAPS_DEVICE_PCIE_UPSTREAM_PORT;
+    case VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PCIE_DOWNSTREAM_PORT:
+        return QEMU_CAPS_DEVICE_PCIE_DOWNSTREAM_PORT;
     case VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PXB:
         return QEMU_CAPS_DEVICE_PXB;
     case VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PXB_PCIE:
@@ -4268,6 +4290,15 @@ virValidateControllerPCIModelNameToQEMUCaps(int modelName)
     }
 
     return -1;
+}
+
+
+static bool
+qemuValidateControllerPCIModelNameHasLinkProps(virDomainControllerPCIModelName modelName)
+{
+    return modelName == VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PCIE_ROOT_PORT ||
+           modelName == VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PCIE_UPSTREAM_PORT ||
+           modelName == VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PCIE_DOWNSTREAM_PORT;
 }
 
 
@@ -4432,14 +4463,16 @@ qemuValidateDomainDeviceDefControllerPCI(const virDomainControllerDef *cont,
         break;
 
     case VIR_DOMAIN_CONTROLLER_MODEL_PCIE_SWITCH_UPSTREAM_PORT:
-        if (pciopts->modelName != VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_X3130_UPSTREAM) {
+        if (pciopts->modelName != VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_X3130_UPSTREAM &&
+            pciopts->modelName != VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PCIE_UPSTREAM_PORT) {
             virReportControllerInvalidValue(cont, model, modelName, "modelName");
             return -1;
         }
         break;
 
     case VIR_DOMAIN_CONTROLLER_MODEL_PCIE_SWITCH_DOWNSTREAM_PORT:
-        if (pciopts->modelName != VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_XIO3130_DOWNSTREAM) {
+        if (pciopts->modelName != VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_XIO3130_DOWNSTREAM &&
+            pciopts->modelName != VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PCIE_DOWNSTREAM_PORT) {
             virReportControllerInvalidValue(cont, model, modelName, "modelName");
             return -1;
         }
@@ -4756,6 +4789,67 @@ qemuValidateDomainDeviceDefControllerPCI(const virDomainControllerDef *cont,
     case VIR_DOMAIN_CONTROLLER_MODEL_PCI_LAST:
     default:
         virReportEnumRangeError(virDomainControllerModelPCI, cont->model);
+        return -1;
+    }
+
+    /* speed and width */
+    switch ((virDomainControllerModelPCI) cont->model) {
+    case VIR_DOMAIN_CONTROLLER_MODEL_PCIE_ROOT_PORT:
+    case VIR_DOMAIN_CONTROLLER_MODEL_PCIE_SWITCH_UPSTREAM_PORT:
+    case VIR_DOMAIN_CONTROLLER_MODEL_PCIE_SWITCH_DOWNSTREAM_PORT:
+        if (pciopts->speed != VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_DEFAULT) {
+            if (!qemuValidateControllerPCIModelNameHasLinkProps(pciopts->modelName)) {
+                virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
+                               _("setting the 'speed' property on a '%1$s' device is not supported"),
+                               modelName);
+                return -1;
+            }
+            if (pciopts->modelName == VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PCIE_ROOT_PORT &&
+                !virQEMUCapsGet(qemuCaps, QEMU_CAPS_PCIE_ROOT_PORT_SPEED)) {
+                virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
+                               _("setting the 'speed' property on a '%1$s' device is not supported by this QEMU binary"),
+                               modelName);
+                return -1;
+            }
+        }
+
+        if (pciopts->width != VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_DEFAULT) {
+            if (!qemuValidateControllerPCIModelNameHasLinkProps(pciopts->modelName)) {
+                virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
+                               _("setting the 'width' property on a '%1$s' device is not supported"),
+                               modelName);
+                return -1;
+            }
+            if (pciopts->modelName == VIR_DOMAIN_CONTROLLER_PCI_MODEL_NAME_PCIE_ROOT_PORT &&
+                !virQEMUCapsGet(qemuCaps, QEMU_CAPS_PCIE_ROOT_PORT_WIDTH)) {
+                virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
+                               _("setting the 'width' property on a '%1$s' device is not supported by this QEMU binary"),
+                               modelName);
+                return -1;
+            }
+        }
+        break;
+    case VIR_DOMAIN_CONTROLLER_MODEL_PCI_ROOT:
+    case VIR_DOMAIN_CONTROLLER_MODEL_PCI_BRIDGE:
+    case VIR_DOMAIN_CONTROLLER_MODEL_DMI_TO_PCI_BRIDGE:
+    case VIR_DOMAIN_CONTROLLER_MODEL_PCI_EXPANDER_BUS:
+    case VIR_DOMAIN_CONTROLLER_MODEL_PCIE_EXPANDER_BUS:
+    case VIR_DOMAIN_CONTROLLER_MODEL_PCIE_ROOT:
+    case VIR_DOMAIN_CONTROLLER_MODEL_PCIE_TO_PCI_BRIDGE:
+        if (pciopts->speed != VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_DEFAULT) {
+            virReportControllerInvalidOption(cont, model, modelName, "speed");
+            return -1;
+        }
+        if (pciopts->width != VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_DEFAULT) {
+            virReportControllerInvalidOption(cont, model, modelName, "width");
+            return -1;
+        }
+        break;
+    case VIR_DOMAIN_CONTROLLER_MODEL_PCI_DEFAULT:
+    case VIR_DOMAIN_CONTROLLER_MODEL_PCI_LAST:
+    default:
+        virReportEnumRangeError(virDomainControllerModelPCI, cont->model);
+        return -1;
     }
 
     /* hotplug */
@@ -5733,7 +5827,7 @@ qemuValidateDomainDeviceDefIOMMU(const virDomainIOMMUDef *iommu,
         if (iommu->pci_bus >= 0) {
             if (!virQEMUCapsGet(qemuCaps, QEMU_CAPS_ARM_SMMUV3_SMMU_PER_BUS)) {
                 virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                               _("IOMMU device: Setting pciBus for '%1$s' is not supported with this QEMU binary"),
+                               _("IOMMU device: Setting 'pciBus' for '%1$s' is not supported with this QEMU binary"),
                                virDomainIOMMUModelTypeToString(iommu->model));
                 return -1;
             }
@@ -5813,36 +5907,65 @@ qemuValidateDomainDeviceDefIOMMU(const virDomainIOMMUDef *iommu,
     if (iommu->intremap != VIR_TRISTATE_SWITCH_ABSENT &&
         !virQEMUCapsGet(qemuCaps, QEMU_CAPS_INTEL_IOMMU_INTREMAP)) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                       _("iommu: interrupt remapping is not supported with this QEMU binary"));
+                       _("iommu: 'intremap' is not supported with this QEMU binary"));
         return -1;
     }
     if (iommu->caching_mode != VIR_TRISTATE_SWITCH_ABSENT &&
         !virQEMUCapsGet(qemuCaps, QEMU_CAPS_INTEL_IOMMU_CACHING_MODE))  {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                       _("iommu: caching mode is not supported with this QEMU binary"));
+                       _("iommu: 'caching_mode' is not supported with this QEMU binary"));
         return -1;
     }
     if (iommu->eim != VIR_TRISTATE_SWITCH_ABSENT &&
         !virQEMUCapsGet(qemuCaps, QEMU_CAPS_INTEL_IOMMU_EIM))  {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                       _("iommu: eim is not supported with this QEMU binary"));
+                       _("iommu: 'eim' is not supported with this QEMU binary"));
         return -1;
     }
     if (iommu->iotlb != VIR_TRISTATE_SWITCH_ABSENT &&
         !virQEMUCapsGet(qemuCaps, QEMU_CAPS_INTEL_IOMMU_DEVICE_IOTLB)) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                       _("iommu: device IOTLB is not supported with this QEMU binary"));
+                       _("iommu: 'iotlb' is not supported with this QEMU binary"));
         return -1;
     }
     if (iommu->aw_bits > 0 && !aw_bits_supported) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                       _("iommu: aw_bits is not supported with this QEMU binary"));
+                       _("iommu: 'aw_bits' is not supported with this QEMU binary"));
         return -1;
     }
     if (iommu->dma_translation != VIR_TRISTATE_SWITCH_ABSENT &&
         !virQEMUCapsGet(qemuCaps, QEMU_CAPS_INTEL_IOMMU_DMA_TRANSLATION))  {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                       _("iommu: updating dma translation is not supported with this QEMU binary"));
+                       _("iommu: updating 'dma_translation' is not supported with this QEMU binary"));
+        return -1;
+    }
+    if (iommu->scalable_mode != VIR_TRISTATE_SWITCH_ABSENT &&
+        !virQEMUCapsGet(qemuCaps, QEMU_CAPS_INTEL_IOMMU_SCALABLE_MODE))  {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("iommu: 'scalable_mode' is not supported with this QEMU binary"));
+        return -1;
+    }
+    if (iommu->fsts != VIR_TRISTATE_SWITCH_ABSENT &&
+        !virQEMUCapsGet(qemuCaps, QEMU_CAPS_INTEL_IOMMU_FSTS)) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("iommu: 'fsts' is not supported with this QEMU binary"));
+        return -1;
+    }
+    if (iommu->pasid_bits > 0 &&
+        !virQEMUCapsGet(qemuCaps, QEMU_CAPS_INTEL_IOMMU_PASID_BITS)) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("iommu: 'pasid_bits' is not supported with this QEMU binary"));
+        return -1;
+    }
+    if (iommu->pasid_bits > 20) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("iommu: 'pasid_bits' exceeds maximum allowed value 20 in QEMU binary"));
+        return -1;
+    }
+    if (iommu->svm != VIR_TRISTATE_SWITCH_ABSENT &&
+        !virQEMUCapsGet(qemuCaps, QEMU_CAPS_INTEL_IOMMU_SVM)) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
+                       _("iommu: 'svm' is not supported with this QEMU binary"));
         return -1;
     }
 
@@ -5854,7 +5977,7 @@ qemuValidateDomainDeviceDefIOMMU(const virDomainIOMMUDef *iommu,
         iommu->accel != VIR_TRISTATE_SWITCH_ABSENT &&
         !virQEMUCapsGet(qemuCaps, QEMU_CAPS_ARM_SMMUV3_ACCEL)) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                       _("iommu: accel is not supported with this QEMU binary"));
+                       _("iommu: 'accel' is not supported with this QEMU binary"));
         return -1;
     }
 
@@ -5862,7 +5985,7 @@ qemuValidateDomainDeviceDefIOMMU(const virDomainIOMMUDef *iommu,
         iommu->cmdqv != VIR_TRISTATE_SWITCH_ABSENT &&
         !virQEMUCapsGet(qemuCaps, QEMU_CAPS_ARM_SMMUV3_CMDQV)) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                       _("iommu: cmdqv is not supported with this QEMU binary"));
+                       _("iommu: 'cmdqv' is not supported with this QEMU binary"));
         return -1;
     }
 
@@ -5873,7 +5996,7 @@ qemuValidateDomainDeviceDefIOMMU(const virDomainIOMMUDef *iommu,
               iommu->granule == 16 ||
               iommu->granule == 64)) {
             virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                           _("iommu: unsupported granule size. Supported values are 4, 8, 16 and 64 KiB"));
+                           _("iommu: unsupported 'granule' size. Supported values are 4, 8, 16 and 64 KiB"));
             return -1;
         }
 
@@ -5884,7 +6007,7 @@ qemuValidateDomainDeviceDefIOMMU(const virDomainIOMMUDef *iommu,
          * other makes no sense. */
         if (!virQEMUCapsGet(qemuCaps, QEMU_CAPS_VIRTIO_IOMMU_AW_BITS)) {
             virReportError(VIR_ERR_CONFIG_UNSUPPORTED, "%s",
-                           _("iommu: page granule is not supported with this QEMU binary"));
+                           _("iommu: page 'granule' is not supported with this QEMU binary"));
             return -1;
         }
     }

@@ -449,11 +449,35 @@ VIR_ENUM_IMPL(virDomainControllerPCIModelName,
               "ioh3420",
               "x3130-upstream",
               "xio3130-downstream",
+              "pcie-upstream-port",
+              "pcie-downstream-port",
               "pxb",
               "pxb-pcie",
               "pcie-root-port",
               "spapr-pci-host-bridge",
               "pcie-pci-bridge",
+);
+
+VIR_ENUM_IMPL(virDomainControllerPCILinkSpeed,
+              VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_LAST,
+              "default",
+              "2.5",
+              "5",
+              "8",
+              "16",
+              "32",
+              "64",
+);
+
+VIR_ENUM_IMPL(virDomainControllerPCILinkWidth,
+              VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_LAST,
+              "default",
+              "1",
+              "2",
+              "4",
+              "8",
+              "16",
+              "32",
 );
 
 VIR_ENUM_IMPL(virDomainControllerModelSCSI,
@@ -7927,9 +7951,17 @@ virDomainStorageSourceParse(xmlNodePtr node,
         src->path = virXMLPropString(node, "file");
         src->fdgroup = virXMLPropString(node, "fdgroup");
         break;
+
     case VIR_STORAGE_TYPE_BLOCK:
         src->path = virXMLPropString(node, "dev");
+
+        if (virXMLPropTristateBool(node, "accept-read-only-dev",
+                                   VIR_XML_PROP_NONE,
+                                   &src->block_accept_readonly_dev) < 0)
+            return -1;
+
         break;
+
     case VIR_STORAGE_TYPE_DIR:
         src->path = virXMLPropString(node, "dir");
         break;
@@ -8813,6 +8845,10 @@ virDomainDiskDefParseXML(virDomainXMLOption *xmlopt,
         if (virXMLPropTristateSwitch(targetNode, "dpofua", VIR_XML_PROP_NONE,
                                      &def->dpofua) < 0)
             return NULL;
+
+        if (virXMLPropTristateSwitch(targetNode, "fua", VIR_XML_PROP_NONE,
+                                     &def->fua) < 0)
+            return NULL;
     }
 
     if ((geometryNode = virXPathNode("./geometry", ctxt))) {
@@ -9229,6 +9265,18 @@ virDomainControllerDefParseXML(virDomainXMLOption *xmlopt,
             if (virXMLPropInt(targetNodes[0], "port", 0, VIR_XML_PROP_NONNEGATIVE,
                               &def->opts.pciopts.port,
                               def->opts.pciopts.port) < 0)
+                return NULL;
+
+            if (virXMLPropEnum(targetNodes[0], "speed",
+                               virDomainControllerPCILinkSpeedTypeFromString,
+                               VIR_XML_PROP_NONZERO,
+                               &def->opts.pciopts.speed) < 0)
+                return NULL;
+
+            if (virXMLPropEnum(targetNodes[0], "width",
+                               virDomainControllerPCILinkWidthTypeFromString,
+                               VIR_XML_PROP_NONZERO,
+                               &def->opts.pciopts.width) < 0)
                 return NULL;
 
             if (virXMLPropInt(targetNodes[0], "busNr", 0, VIR_XML_PROP_NONNEGATIVE,
@@ -11453,6 +11501,11 @@ virDomainSmartcardDefParseXML(virDomainXMLOption *xmlopt,
  *   </backend>
  * </tpm>
  *
+ * Emulator state backup and fsync is supported with the following:
+ * <tpm model='tpm-crb'>
+ *   <backend type='emulator' version='2.0' backup='yes' fsync='yes'>
+ * </tpm>
+ *
  */
 static virDomainTPMDef *
 virDomainTPMDefParseXML(virDomainXMLOption *xmlopt,
@@ -11565,6 +11618,16 @@ virDomainTPMDefParseXML(virDomainXMLOption *xmlopt,
                 goto error;
             }
         }
+
+        if (virXMLPropTristateBool(backends[0], "backup",
+                                   VIR_XML_PROP_NONE,
+                                   &def->data.emulator.backup) < 0)
+            goto error;
+
+        if (virXMLPropTristateBool(backends[0], "fsync",
+                                   VIR_XML_PROP_NONE,
+                                   &def->data.emulator.fsync) < 0)
+            goto error;
 
         if ((nnodes = virXPathNodeSet("./backend/active_pcr_banks/*", ctxt, &nodes)) < 0)
             break;
@@ -14782,6 +14845,22 @@ virDomainIOMMUDefParseXML(virDomainXMLOption *xmlopt,
                           &iommu->oas, -1) < 0)
             return NULL;
 
+        if (virXMLPropTristateSwitch(driver, "scalable_mode", VIR_XML_PROP_NONE,
+                                     &iommu->scalable_mode) < 0)
+            return NULL;
+
+        if (virXMLPropTristateSwitch(driver, "fsts", VIR_XML_PROP_NONE,
+                                     &iommu->fsts) < 0)
+            return NULL;
+
+        if (virXMLPropUInt(driver, "pasid_bits", 10, VIR_XML_PROP_NONE,
+                           &iommu->pasid_bits) < 0)
+            return NULL;
+
+        if (virXMLPropTristateSwitch(driver, "svm", VIR_XML_PROP_NONE,
+                                     &iommu->svm) < 0)
+            return NULL;
+
         if ((granule = virXPathNode("./driver/granule", ctxt))) {
             g_autofree char *mode = virXMLPropString(granule, "mode");
             unsigned long long size;
@@ -16892,6 +16971,10 @@ virDomainIOMMUDefEquals(const virDomainIOMMUDef *a,
         a->ril != b->ril ||
         a->ssid_size != b->ssid_size ||
         a->oas != b->oas ||
+        a->scalable_mode != b->scalable_mode ||
+        a->fsts != b->fsts ||
+        a->pasid_bits != b->pasid_bits ||
+        a->svm != b->svm ||
         a->xtsup != b->xtsup ||
         a->pt != b->pt ||
         a->granule != b->granule)
@@ -19477,12 +19560,12 @@ virDomainDefParseMemory(virDomainDef *def,
 
         if (n) {
             def->mem.hugepages = g_new0(virDomainHugePage, n);
+            def->mem.nhugepages = n;
 
             for (i = 0; i < n; i++) {
                 if (virDomainHugepagesParseXML(nodes[i], ctxt,
                                                &def->mem.hugepages[i]) < 0)
                     return -1;
-                def->mem.nhugepages++;
             }
 
             VIR_FREE(nodes);
@@ -21435,6 +21518,14 @@ virDomainDiskDefCheckABIStability(virDomainDiskDef *src,
         return false;
     }
 
+    if (src->fua != dst->fua) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
+                       _("Target disk 'fua' property %1$s does not match source %2$s"),
+                       virTristateSwitchTypeToString(dst->fua),
+                       virTristateSwitchTypeToString(src->fua));
+        return false;
+    }
+
     if (src->queues != dst->queues) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
                        _("Target disk queue count %1$u does not match source %2$u"),
@@ -22827,97 +22918,124 @@ virDomainIOMMUDefCheckABIStability(virDomainIOMMUDef *src,
     }
     if (src->intremap != dst->intremap) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device intremap value '%1$s' does not match source '%2$s'"),
+                       _("Target domain IOMMU device 'intremap' value '%1$s' does not match source '%2$s'"),
                        virTristateSwitchTypeToString(dst->intremap),
                        virTristateSwitchTypeToString(src->intremap));
         return false;
     }
     if (src->caching_mode != dst->caching_mode) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device caching mode '%1$s' does not match source '%2$s'"),
+                       _("Target domain IOMMU device 'caching_mode' '%1$s' does not match source '%2$s'"),
                        virTristateSwitchTypeToString(dst->caching_mode),
                        virTristateSwitchTypeToString(src->caching_mode));
         return false;
     }
     if (src->eim != dst->eim) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device eim value '%1$s' does not match source '%2$s'"),
+                       _("Target domain IOMMU device 'eim' value '%1$s' does not match source '%2$s'"),
                        virTristateSwitchTypeToString(dst->eim),
                        virTristateSwitchTypeToString(src->eim));
         return false;
     }
     if (src->iotlb != dst->iotlb) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device iotlb value '%1$s' does not match source '%2$s'"),
+                       _("Target domain IOMMU device 'iotlb' value '%1$s' does not match source '%2$s'"),
                        virTristateSwitchTypeToString(dst->iotlb),
                        virTristateSwitchTypeToString(src->iotlb));
         return false;
     }
     if (src->aw_bits != dst->aw_bits) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device aw_bits value '%1$u' does not match source '%2$u'"),
+                       _("Target domain IOMMU device 'aw_bits' value '%1$u' does not match source '%2$u'"),
                        dst->aw_bits, src->aw_bits);
         return false;
     }
     if (src->pci_bus != dst->pci_bus) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device pci_bus value '%1$d' does not match source '%2$d'"),
+                       _("Target domain IOMMU device 'pciBus' value '%1$d' does not match source '%2$d'"),
                        dst->pci_bus, src->pci_bus);
         return false;
     }
     if (src->accel != dst->accel) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device accel value '%1$d' does not match source '%2$d'"),
+                       _("Target domain IOMMU device 'accel' value '%1$d' does not match source '%2$d'"),
                        dst->accel, src->accel);
         return false;
     }
     if (src->cmdqv != dst->cmdqv) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device cmdqv value '%1$d' does not match source '%2$d'"),
+                       _("Target domain IOMMU device 'cmdqv' value '%1$d' does not match source '%2$d'"),
                        dst->cmdqv, src->cmdqv);
         return false;
     }
     if (src->ats != dst->ats) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device ATS value '%1$d' does not match source '%2$d'"),
+                       _("Target domain IOMMU device 'ats' value '%1$d' does not match source '%2$d'"),
                        dst->ats, src->ats);
         return false;
     }
     if (src->ril != dst->ril) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device ril value '%1$d' does not match source '%2$d'"),
+                       _("Target domain IOMMU device 'ril' value '%1$d' does not match source '%2$d'"),
                        dst->ril, src->ril);
         return false;
     }
     if (src->ssid_size != dst->ssid_size) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device ssid_size value '%1$d' does not match source '%2$d'"),
+                       _("Target domain IOMMU device 'ssidsize' value '%1$d' does not match source '%2$d'"),
                        dst->ssid_size, src->ssid_size);
         return false;
     }
     if (src->oas != dst->oas) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device oas value '%1$d' does not match source '%2$d'"),
+                       _("Target domain IOMMU device 'oas' value '%1$d' does not match source '%2$d'"),
                        dst->oas, src->oas);
         return false;
     }
     if (src->dma_translation != dst->dma_translation) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device dma translation '%1$s' does not match source '%2$s'"),
+                       _("Target domain IOMMU device 'dma_translation' '%1$s' does not match source '%2$s'"),
                        virTristateSwitchTypeToString(dst->dma_translation),
                        virTristateSwitchTypeToString(src->dma_translation));
         return false;
     }
+    if (src->scalable_mode != dst->scalable_mode) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
+                       _("Target domain IOMMU device 'scalable_mode' '%1$s' does not match source '%2$s'"),
+                       virTristateSwitchTypeToString(dst->scalable_mode),
+                       virTristateSwitchTypeToString(src->scalable_mode));
+        return false;
+    }
+    if (src->fsts != dst->fsts) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
+                       _("Target domain IOMMU device 'fsts' '%1$s' does not match source '%2$s'"),
+                       virTristateSwitchTypeToString(dst->fsts),
+                       virTristateSwitchTypeToString(src->fsts));
+        return false;
+    }
+    if (src->pasid_bits != dst->pasid_bits) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
+                       _("Target domain IOMMU device 'pasid_bits' '%1$u' does not match source '%2$u'"),
+                       dst->pasid_bits, src->pasid_bits);
+        return false;
+    }
+    if (src->svm != dst->svm) {
+        virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
+                       _("Target domain IOMMU device 'svm' '%1$s' does not match source '%2$s'"),
+                       virTristateSwitchTypeToString(dst->svm),
+                       virTristateSwitchTypeToString(src->svm));
+        return false;
+    }
     if (src->pt != dst->pt) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device passthrough '%1$s' does not match source '%2$s'"),
+                       _("Target domain IOMMU device 'passthrough' '%1$s' does not match source '%2$s'"),
                        virTristateSwitchTypeToString(dst->pt),
                        virTristateSwitchTypeToString(src->pt));
         return false;
     }
     if (src->xtsup != dst->xtsup) {
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device xtsup '%1$s' does not match source '%2$s'"),
+                       _("Target domain IOMMU device 'xtsup' '%1$s' does not match source '%2$s'"),
                        virTristateSwitchTypeToString(dst->xtsup),
                        virTristateSwitchTypeToString(src->xtsup));
         return false;
@@ -22927,7 +23045,7 @@ virDomainIOMMUDefCheckABIStability(virDomainIOMMUDef *src,
         g_autofree char *dst_granule = virDomainIOMMUGranuleModeTypeToString(dst->granule);
 
         virReportError(VIR_ERR_CONFIG_UNSUPPORTED,
-                       _("Target domain IOMMU device granule '%1$s' does not match source '%2$s'"),
+                       _("Target domain IOMMU device 'granule' '%1$s' does not match source '%2$s'"),
                        dst_granule,
                        src_granule);
         return false;
@@ -24337,6 +24455,11 @@ virDomainDiskSourceFormat(virBuffer *buf,
 
     case VIR_STORAGE_TYPE_BLOCK:
         virBufferEscapeString(&attrBuf, " dev='%s'", src->path);
+
+        if (src->block_accept_readonly_dev != VIR_TRISTATE_BOOL_ABSENT)
+            virBufferAsprintf(&attrBuf, " accept-read-only-dev='%s'",
+                              virTristateBoolTypeToString(src->block_accept_readonly_dev));
+
         break;
 
     case VIR_STORAGE_TYPE_DIR:
@@ -24889,6 +25012,9 @@ virDomainDiskDefFormat(virBuffer *buf,
     if (def->dpofua != VIR_TRISTATE_SWITCH_ABSENT)
         virBufferAsprintf(&childBuf, " dpofua='%s'",
                           virTristateSwitchTypeToString(def->dpofua));
+    if (def->fua != VIR_TRISTATE_SWITCH_ABSENT)
+        virBufferAsprintf(&childBuf, " fua='%s'",
+                          virTristateSwitchTypeToString(def->fua));
     virBufferAddLit(&childBuf, "/>\n");
 
     virDomainDiskDefFormatIotune(&childBuf, def);
@@ -25017,6 +25143,12 @@ virDomainControllerDefFormatPCI(virBuffer *buf,
         virBufferAsprintf(&targetAttrBuf, " chassis='%d'", def->opts.pciopts.chassis);
     if (def->opts.pciopts.port != -1)
         virBufferAsprintf(&targetAttrBuf, " port='0x%x'", def->opts.pciopts.port);
+    if (def->opts.pciopts.speed != VIR_DOMAIN_CONTROLLER_PCI_LINK_SPEED_DEFAULT)
+        virBufferAsprintf(&targetAttrBuf, " speed='%s'",
+                          virDomainControllerPCILinkSpeedTypeToString(def->opts.pciopts.speed));
+    if (def->opts.pciopts.width != VIR_DOMAIN_CONTROLLER_PCI_LINK_WIDTH_DEFAULT)
+        virBufferAsprintf(&targetAttrBuf, " width='%s'",
+                          virDomainControllerPCILinkWidthTypeToString(def->opts.pciopts.width));
     if (def->opts.pciopts.busNr != -1)
         virBufferAsprintf(&targetAttrBuf, " busNr='%d'", def->opts.pciopts.busNr);
     if (def->opts.pciopts.targetIndex != -1)
@@ -26752,6 +26884,15 @@ virDomainTPMDefFormat(virBuffer *buf,
         }
         if (def->data.emulator.persistent_state)
             virBufferAddLit(&backendAttrBuf, " persistent_state='yes'");
+
+        if (def->data.emulator.backup != VIR_TRISTATE_BOOL_ABSENT)
+            virBufferAsprintf(&backendAttrBuf, " backup='%s'",
+                              virTristateBoolTypeToString(def->data.emulator.backup));
+
+        if (def->data.emulator.fsync != VIR_TRISTATE_BOOL_ABSENT)
+            virBufferAsprintf(&backendAttrBuf, " fsync='%s'",
+                              virTristateBoolTypeToString(def->data.emulator.fsync));
+
         if (def->data.emulator.debug != 0)
             virBufferAsprintf(&backendAttrBuf, " debug='%u'",
                               def->data.emulator.debug);
@@ -29382,6 +29523,22 @@ virDomainIOMMUDefFormat(virBuffer *buf,
     if (iommu->dma_translation != VIR_TRISTATE_SWITCH_ABSENT) {
         virBufferAsprintf(&driverAttrBuf, " dma_translation='%s'",
                           virTristateSwitchTypeToString(iommu->dma_translation));
+    }
+    if (iommu->scalable_mode != VIR_TRISTATE_SWITCH_ABSENT) {
+        virBufferAsprintf(&driverAttrBuf, " scalable_mode='%s'",
+                          virTristateSwitchTypeToString(iommu->scalable_mode));
+    }
+    if (iommu->fsts != VIR_TRISTATE_SWITCH_ABSENT) {
+        virBufferAsprintf(&driverAttrBuf, " fsts='%s'",
+                          virTristateSwitchTypeToString(iommu->fsts));
+    }
+    if (iommu->pasid_bits > 0) {
+        virBufferAsprintf(&driverAttrBuf, " pasid_bits='%u'",
+                          iommu->pasid_bits);
+    }
+    if (iommu->svm != VIR_TRISTATE_SWITCH_ABSENT) {
+        virBufferAsprintf(&driverAttrBuf, " svm='%s'",
+                          virTristateSwitchTypeToString(iommu->svm));
     }
     if (iommu->pt != VIR_TRISTATE_SWITCH_ABSENT) {
         virBufferAsprintf(&driverAttrBuf, " passthrough='%s'",
@@ -33654,6 +33811,31 @@ virDomainDefHasTimer(const virDomainDef *def,
             def->clock.timers[i]->present == VIR_TRISTATE_BOOL_YES) {
             return true;
         }
+    }
+
+    return false;
+}
+
+
+static bool
+virIOMMUIsIntelWithFSTS(const virDomainIOMMUDef *iommu)
+{
+    if (iommu && iommu->model == VIR_DOMAIN_IOMMU_MODEL_INTEL &&
+        iommu->fsts == VIR_TRISTATE_SWITCH_ON)
+        return true;
+
+    return false;
+}
+
+
+bool
+virDomainDefHasIntelIOMMUWithFSTS(const virDomainDef *def)
+{
+    size_t i;
+
+    for (i = 0; i < def->niommus; i++) {
+        if (virIOMMUIsIntelWithFSTS(def->iommus[i]))
+            return true;
     }
 
     return false;

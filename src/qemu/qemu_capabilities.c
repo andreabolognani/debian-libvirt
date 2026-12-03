@@ -776,6 +776,21 @@ VIR_ENUM_IMPL(virQEMUCaps,
               "arm-smmuv3.cmdqv", /* QEMU_CAPS_ARM_SMMUV3_CMDQV */
               "iothread.poll-weight", /* QEMU_CAPS_IOTHREAD_POLL_WEIGHT */
               "win-dmp.guest-aware", /* QEMU_CAPS_WIN_DMP_GUEST_AWARE */
+              "pcie-upstream-port", /* QEMU_CAPS_DEVICE_PCIE_UPSTREAM_PORT */
+              "pcie-downstream-port", /* QEMU_CAPS_DEVICE_PCIE_DOWNSTREAM_PORT */
+
+              /* 505 */
+              "pcie-root-port.speed", /* QEMU_CAPS_PCIE_ROOT_PORT_SPEED */
+              "pcie-root-port.width", /* QEMU_CAPS_PCIE_ROOT_PORT_WIDTH */
+              "vfio-pci.ats", /* QEMU_CAPS_VFIO_PCI_ATS */
+              "intel-iommu.scalable-mode", /* QEMU_CAPS_INTEL_IOMMU_SCALABLE_MODE */
+              "intel-iommu.fsts", /* QEMU_CAPS_INTEL_IOMMU_FSTS */
+
+              /* 510 */
+              "intel-iommu.pasid-bits", /* QEMU_CAPS_INTEL_IOMMU_PASID_BITS */
+              "intel-iommu.svm", /* QEMU_CAPS_INTEL_IOMMU_SVM */
+              "virtio-blk.fua", /* QEMU_CAPS_VIRTIO_BLK_FUA */
+              "host_device.accept-read-only-device", /* QEMU_CAPS_HOST_DEVICE_ACCEPT_READ_ONLY */
     );
 
 
@@ -1356,6 +1371,8 @@ struct virQEMUCapsStringFlags virQEMUCapsObjectTypes[] = {
     { "ioh3420", QEMU_CAPS_DEVICE_IOH3420 },
     { "x3130-upstream", QEMU_CAPS_DEVICE_X3130_UPSTREAM },
     { "xio3130-downstream", QEMU_CAPS_DEVICE_XIO3130_DOWNSTREAM },
+    { "pcie-upstream-port", QEMU_CAPS_DEVICE_PCIE_UPSTREAM_PORT },
+    { "pcie-downstream-port", QEMU_CAPS_DEVICE_PCIE_DOWNSTREAM_PORT },
     { "rtl8139", QEMU_CAPS_DEVICE_RTL8139 },
     { "e1000", QEMU_CAPS_DEVICE_E1000 },
     { "virtio-net-pci", QEMU_CAPS_DEVICE_VIRTIO_NET },
@@ -1529,6 +1546,7 @@ static struct virQEMUCapsDevicePropsFlags virQEMUCapsDevicePropsVirtioBlk[] = {
     { "acpi-index", QEMU_CAPS_ACPI_INDEX, NULL },
     { "iothread-vq-mapping", QEMU_CAPS_VIRTIO_BLK_IOTHREAD_MAPPING, NULL },
     { "stats-intervals", QEMU_CAPS_DISK_TIMED_STATS, NULL },
+    { "fua", QEMU_CAPS_VIRTIO_BLK_FUA, NULL },
 };
 
 static struct virQEMUCapsDevicePropsFlags virQEMUCapsDevicePropsVirtioNet[] = {
@@ -1538,6 +1556,8 @@ static struct virQEMUCapsDevicePropsFlags virQEMUCapsDevicePropsVirtioNet[] = {
 
 static struct virQEMUCapsDevicePropsFlags virQEMUCapsDevicePropsPCIeRootPort[] = {
     { "hotplug", QEMU_CAPS_PCIE_ROOT_PORT_HOTPLUG, NULL },
+    { "speed", QEMU_CAPS_PCIE_ROOT_PORT_SPEED, NULL },
+    { "width", QEMU_CAPS_PCIE_ROOT_PORT_WIDTH, NULL },
 };
 
 static struct virQEMUCapsDevicePropsFlags virQEMUCapsDevicePropsUSBHost[] = {
@@ -1555,6 +1575,7 @@ static struct virQEMUCapsDevicePropsFlags virQEMUCapsDevicePropsVirtioSCSI[] = {
 };
 
 static struct virQEMUCapsDevicePropsFlags virQEMUCapsDevicePropsVfioPCI[] = {
+    { "ats", QEMU_CAPS_VFIO_PCI_ATS, NULL },
 };
 
 static struct virQEMUCapsDevicePropsFlags virQEMUCapsDevicePropsSCSIDisk[] = {
@@ -1619,6 +1640,10 @@ static struct virQEMUCapsDevicePropsFlags virQEMUCapsDevicePropsIntelIOMMU[] = {
     { "device-iotlb", QEMU_CAPS_INTEL_IOMMU_DEVICE_IOTLB, NULL },
     { "aw-bits", QEMU_CAPS_INTEL_IOMMU_AW_BITS, NULL },
     { "dma-translation", QEMU_CAPS_INTEL_IOMMU_DMA_TRANSLATION, NULL },
+    { "scalable-mode", QEMU_CAPS_INTEL_IOMMU_SCALABLE_MODE, NULL },
+    { "fsts", QEMU_CAPS_INTEL_IOMMU_FSTS, NULL },
+    { "pasid-bits", QEMU_CAPS_INTEL_IOMMU_PASID_BITS, NULL },
+    { "svm", QEMU_CAPS_INTEL_IOMMU_SVM, NULL },
 };
 
 static struct virQEMUCapsDevicePropsFlags virQEMUCapsDevicePropsMCH[] = {
@@ -1664,6 +1689,7 @@ static struct virQEMUCapsStringFlags virQEMUCapsQMPSchemaQueries[] = {
     { "blockdev-add/arg-type/+file/drop-cache", QEMU_CAPS_MIGRATION_FILE_DROP_CACHE },
     { "blockdev-add/arg-type/+nvme", QEMU_CAPS_DRIVE_NVME },
     { "blockdev-add/arg-type/+file/aio/^io_uring", QEMU_CAPS_AIO_IO_URING },
+    { "blockdev-add/arg-type/+host_device/accept-read-only-device", QEMU_CAPS_HOST_DEVICE_ACCEPT_READ_ONLY },
     { "blockdev-add/arg-type/+rbd/encrypt", QEMU_CAPS_RBD_ENCRYPTION },
     { "blockdev-add/arg-type/+rbd/encrypt/parent", QEMU_CAPS_RBD_ENCRYPTION_LAYERING },
     { "blockdev-add/arg-type/+rbd/encrypt/format/^luks-any", QEMU_CAPS_RBD_ENCRYPTION_LUKS_ANY },

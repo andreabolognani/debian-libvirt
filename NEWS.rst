@@ -8,6 +8,108 @@ the changes introduced by each of them.
 For a more fine-grained view, use the `git log`_.
 
 
+v12.10.0 (2026-12-01)
+=====================
+
+* **Security**
+
+  * CVE-2026-119151: Pre-auth NULL-deref crash via out-of-order SASL RPC
+
+    If a malicious client skips the SASL_START step and calls SASL_INIT
+    followed by SASL_STEP then both ``libvirtd`` and/or ``virtproxyd`` would
+    crash.
+
+    This can be triggered via RPC without any authentication.
+
+  * remote: Check if ``pageSizes`` and ``pageCounts`` are the same length in ``remoteDispatchNodeAllocPages()``
+
+    The ``virNodeAllocPages()`` API expects two arrays of the same length. But
+    a malicious client can send arrays of different lengths at RPC layer
+    causing the daemon to access unallocated memory, possibly leading to a crash.
+
+  * conf: Allow only one ``<cell/>`` in ``virDomainNumaDefParseXML()``
+
+    Specially crafted XML where guest NUMA nodes are duplicated, but with
+    different ``<cache/>`` specified, would cause libvirt to crash upon parsing
+    the XML.
+
+* **New features**
+
+  * qemu: support generic PCIe switch ports
+
+    The ``pcie-switch-upstream-port`` and ``pcie-switch-downstream-port``
+    controllers now use QEMU's generic ``pcie-upstream-port`` and
+    ``pcie-downstream-port`` devices by default, if available, instead of the
+    ``x3130-upstream`` and ``xio3130-downstream`` devices, which are limited to
+    a 2.5 GT/s x1 link. Existing domains are unaffected.
+
+  * qemu: configurable PCIe link speed and width
+
+    The new ``speed`` and ``width`` attributes of the ``<target>`` element of
+    ``pcie-root-port``, ``pcie-switch-upstream-port``, and
+    ``pcie-switch-downstream-port`` controllers set the PCIe link speed and
+    width reported to the guest. This allows the apparent bandwidth of a
+    passed-through device to match the host hardware.
+
+  * Introduce ``VIR_DOMAIN_EVENT_STOPPED_REBOOT`` event detail
+
+    A new ``VIR_DOMAIN_EVENT_STOPPED_REBOOT`` detail is now available for use
+    with the ``VIR_DOMAIN_EVENT_STOPPED`` lifecycle event. Drivers may use it
+    to indicate a domain has stopped as part of a reboot request.
+
+  * qemu: support advanced Intel IOMMU configuration options
+
+    The QEMU driver can now configure scalable mode, first-stage
+    translation, PASID width, and Shared Virtual Memory (SVM) for the Intel
+    IOMMU model. This is controlled via the new ``scalable_mode``, ``fsts``,
+    ``pasid_bits``, and ``svm`` attributes of the ``<driver>`` element.
+
+  * qemu: Support vfio-pci per-device ATS attribute
+
+    Support the ``vfio-pci`` ATS attribute that can be used to control exposing
+    or masking a ``vfio-pci`` device's ATS extended capability in the PCIe
+    config space within the guest.
+
+  * conf: Fix race that stops all event delivery until daemon restart
+
+    Due to a locking issue, events delivery would be blocked if one thread
+    emitted an event while another thread deregistered events. This is now fixed.
+
+  * util: skip USB devices with an inaccessible device node
+
+    In some containers, the sysfs is bind mounted from the host and thus when
+    libvirt searches for a USB device it may be found (under
+    ``/sys/bus/usb/devices/``, but corresponding devfs representation may be
+    missing (``/dev/bus/usb/``). This made libvirt not drop disks/host devices
+    with ``startupPolicy='optional'`` but QEMU unable to open them. Libvirt now
+    checks that device is accessible via both paths.
+
+* **Improvements**
+
+  * bhyve: disk configuration improvements
+
+    AHCI and virtio-blk disks now accept ``<disk type='block'>`` configurations.
+    SATA, virtio-blk, and NVMe disks now support ``discard='ignore'`` and
+    logical/physical block sizes configured through ``<blockio/>``.
+    NVMe disks also support boot order configuration.
+    Also, ``<readonly/>`` is now respected for AHCI, NVMe, and virtio-blk disks.
+    AHCI, virtio-blk, virtio-scsi, and NVMe devices now use the configured
+    PCI function instead of always using function zero.
+
+  * bhyve: honor network MTU configuration
+
+    Interface MTU settings now configure the SLIRP backend or bridge-connected
+    TAP interface.
+
+* **Bug fixes**
+
+  * bhyve: handle unexpected signal exits
+
+    Processes terminated by signals such as ``SIGKILL`` are now recognized as crashed,
+    allowing domain state and resources to be cleaned up instead of leaving
+    the domain reported as running.
+
+
 v12.9.0 (2026-11-02)
 ====================
 
