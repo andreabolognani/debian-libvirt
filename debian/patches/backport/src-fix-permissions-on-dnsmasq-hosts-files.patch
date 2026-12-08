@@ -1,0 +1,47 @@
+From: =?utf-8?b?IkRhbmllbCBQLiBCZXJyYW5nw6ki?= <berrange@redhat.com>
+Date: Thu, 3 Dec 2026 10:46:09 +0000
+Subject: src: fix permissions on dnsmasq hosts files
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+dnsmasq usually runs unprivileged, so the files need to be
+mode 0644, not 0600.
+
+Fixes: c35d20f962a6 (src: use virFileRewrite for dnsmasq hosts file)
+Fixes: 99bcc74ff223 (src: use virFileRewrite for dnsmasq addnhosts file)
+Fixes: https://gitlab.com/libvirt/libvirt/-/work_items/962
+Reviewed-by: Michal Privoznik <mprivozn@redhat.com>
+Signed-off-by: Daniel P. Berrangé <berrange@redhat.com>
+(cherry picked from commit b1a1fd02aca1c22ad66fd64601c7a331b1703e1f)
+
+Bug-Debian: https://bugs.debian.org/1156748
+
+Forwarded: not-needed
+Origin: https://gitlab.com/libvirt/libvirt/-/commit/b1a1fd02aca1c22ad66fd64601c7a331b1703e1f
+---
+ src/util/virdnsmasq.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/util/virdnsmasq.c b/src/util/virdnsmasq.c
+index a66577f..c8c4823 100644
+--- a/src/util/virdnsmasq.c
++++ b/src/util/virdnsmasq.c
+@@ -212,7 +212,7 @@ addnhostsSave(dnsmasqAddnHostsfile *addnhostsfile)
+     }
+ 
+     return virFileRewrite(addnhostsfile->path,
+-                          0600, -1, -1,
++                          0644, -1, -1,
+                           addnhostsWrite,
+                           addnhostsfile);
+ }
+@@ -366,7 +366,7 @@ hostsfileSave(dnsmasqHostsfile *hostsfile)
+     }
+ 
+     return virFileRewrite(hostsfile->path,
+-                          0600, -1, -1,
++                          0644, -1, -1,
+                           hostsfileWrite,
+                           hostsfile);
+ }
