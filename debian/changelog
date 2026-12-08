@@ -1,3 +1,10 @@
+libvirt (12.10.0-2) unstable; urgency=medium
+
+  * [5a8fa6c] patches: Add backport/src-fix-permissions-on-dnsmasq-[...]
+    - Closes: #1156748
+
+ -- Andrea Bolognani <eof@kiyuko.org>  Tue, 08 Dec 2026 21:35:27 +0100
+
 libvirt (12.10.0-1) unstable; urgency=medium
 
   * [ba3b5a5] New upstream version 12.10.0
